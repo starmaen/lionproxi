@@ -57,6 +57,15 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
+      - name: Publish APK to Releases (tag latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          cp "$APK" LionProxi.apk
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Lion Proxi (latest build)" --notes "Latest automatic build" --prerelease
+          gh release upload latest LionProxi.apk --clobber
+
       - name: Publish build log summary (branch buildlog)
         if: always()
         run: |
