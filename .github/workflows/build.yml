@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -46,10 +49,22 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build release APK
-        run: gradle :app:assembleRelease --no-daemon --stacktrace
+        run: gradle :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
 
       - uses: actions/upload-artifact@v4
         with:
           name: lionproxi-apk
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Publish build log summary (branch buildlog)
+        if: always()
+        run: |
+          mkdir -p /tmp/bl
+          { echo "== errors =="; grep -nE "^e: |error:|What went wrong|FAILED|Caused by|Execution failed|Unresolved|warning: .*ndk" build.log | head -150; echo; echo "== tail =="; tail -120 build.log; } > /tmp/bl/build-summary.txt || true
+          cd /tmp/bl
+          git init -q -b buildlog
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git add . && git commit -qm "build log"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" buildlog
