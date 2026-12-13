@@ -61,7 +61,7 @@ jobs:
         if: always()
         run: |
           mkdir -p /tmp/bl
-          { echo "== errors =="; grep -nE "^e: |error:|What went wrong|FAILED|Caused by|Execution failed|Unresolved|warning: .*ndk" build.log | head -150; echo; echo "== tail =="; tail -120 build.log; } > /tmp/bl/build-summary.txt || true
+          { echo "== errors =="; grep -nE "^e: |error:|What went wrong|FAILED|Caused by|Execution failed|Unresolved|warning: .*ndk" build.log | head -150; echo; echo "== tail =="; tail -25 build.log; } > /tmp/bl/build-summary.txt || true
           cd /tmp/bl
           git init -q -b buildlog
           git config user.name github-actions
