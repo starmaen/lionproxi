@@ -50,7 +50,7 @@ class LionVpnService : VpnService() {
             try {
                 connect()
             } catch (e: Throwable) {
-                fail(e.message ?: e.javaClass.simpleName)
+                fail(if (e is IllegalStateException) (e.message ?: "خطأ") else "${e.javaClass.simpleName}: ${e.message}")
             }
         }
         return START_NOT_STICKY
@@ -115,6 +115,7 @@ class LionVpnService : VpnService() {
         synchronized(lock) { pfd = fd }
 
         // 3) Start the native tun2socks engine.
+        File(filesDir, "tproxy.log").delete()
         val cfg = File(filesDir, "tproxy.yml")
         cfg.writeText(buildConfig(profile, ip, s))
         configFile = cfg
@@ -122,6 +123,13 @@ class LionVpnService : VpnService() {
             throw IllegalStateException("فشل تشغيل محرك النفق")
         }
         nativeStarted = true
+
+        // Give the engine a moment, then make sure it is really running (otherwise show its own log).
+        Thread.sleep(1200)
+        if (!TProxyService.TProxyIsRunning()) {
+            val tail = runCatching { File(filesDir, "tproxy.log").readText().takeLast(300) }.getOrDefault("")
+            throw IllegalStateException("توقف محرك النفق فور التشغيل. $tail".trim())
+        }
 
         VpnState.set(ConnState.CONNECTED)
         goForeground("متصل — ${profile.name}")
@@ -140,7 +148,7 @@ class LionVpnService : VpnService() {
         if (s.dnsMode == DnsMode.PROXY) {
             sb.append("mapdns:\n  address: $MAP_DNS\n  port: 53\n  network: 100.64.0.0\n  netmask: 255.192.0.0\n  cache-size: 10000\n")
         }
-        sb.append("misc:\n  log-level: warn\n")
+        sb.append("misc:\n  log-level: warn\n  log-file: ${q(File(filesDir, "tproxy.log").absolutePath)}\n")
         return sb.toString()
     }
 

@@ -19,8 +19,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Fetch tun2socks engine (hev-socks5-tunnel, MIT)
-        run: git clone --recursive --depth 1 --branch 2.9.3 https://github.com/heiher/hev-socks5-tunnel.git app/src/main/jni/hev-socks5-tunnel
+      - name: Fetch tun2socks engine (hev-socks5-tunnel, MIT) at a pinned commit
+        run: |
+          git clone https://github.com/heiher/hev-socks5-tunnel.git app/src/main/jni/hev-socks5-tunnel
+          cd app/src/main/jni/hev-socks5-tunnel
+          git checkout 74a76b9eca60f34b72f333f8664d353a0c9adf20
+          git submodule update --init --recursive --depth 1
+          cd "$GITHUB_WORKSPACE"
+          python3 tools/patch_hev.py app/src/main/jni/hev-socks5-tunnel/src/hev-jni.c
 
       - name: Install Android NDK
         run: |
