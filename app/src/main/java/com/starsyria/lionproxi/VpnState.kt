@@ -1,0 +1,26 @@
+package com.starsyria.lionproxi
+
+import kotlinx.coroutines.flow.MutableStateFlow
+
+enum class ConnState { DISCONNECTED, CONNECTING, CONNECTED, ERROR }
+
+object VpnState {
+    val state = MutableStateFlow(ConnState.DISCONNECTED)
+    val message = MutableStateFlow<String?>(null)
+    val rxBytes = MutableStateFlow(0L)
+    val txBytes = MutableStateFlow(0L)
+    val rxSpeed = MutableStateFlow(0L)
+    val txSpeed = MutableStateFlow(0L)
+
+    val relayRunning = MutableStateFlow(false)
+    val relayMessage = MutableStateFlow<String?>(null)
+
+    fun set(s: ConnState, msg: String? = null) {
+        state.value = s
+        message.value = msg
+        if (s != ConnState.CONNECTED) {
+            rxSpeed.value = 0; txSpeed.value = 0
+            if (s == ConnState.CONNECTING) { rxBytes.value = 0; txBytes.value = 0 }
+        }
+    }
+}

@@ -1,0 +1,55 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Fetch tun2socks engine (hev-socks5-tunnel, MIT)
+        run: git clone --recursive --depth 1 --branch 2.9.3 https://github.com/heiher/hev-socks5-tunnel.git app/src/main/jni/hev-socks5-tunnel
+
+      - name: Install Android NDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Prepare signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KS_PASSWORD: ${{ secrets.KS_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/lion.jks"
+          PASS="${KS_PASSWORD:-lionproxi-temp}"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$KS"
+          else
+            keytool -genkeypair -keystore "$KS" -storepass "$PASS" -keypass "$PASS" -alias lionproxi -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Lion Proxi, O=Star Syria"
+          fi
+          echo "KS_PATH=$KS" >> "$GITHUB_ENV"
+          echo "KS_PASS=$PASS" >> "$GITHUB_ENV"
+          echo "KS_ALIAS=lionproxi" >> "$GITHUB_ENV"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build release APK
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lionproxi-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
