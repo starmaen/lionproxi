@@ -56,6 +56,10 @@ object Store {
             failover = prefs.getBoolean("failover", d.failover),
             appLock = prefs.getBoolean("appLock", d.appLock),
             secureScreen = prefs.getBoolean("secureScreen", d.secureScreen),
+            advanced = prefs.getBoolean("advanced", d.advanced),
+            advTransparent = prefs.getBoolean("advTransparent", d.advTransparent),
+            advGuard = prefs.getBoolean("advGuard", d.advGuard),
+            advIpv6Off = prefs.getBoolean("advIpv6Off", d.advIpv6Off),
         )
     }
 
@@ -100,6 +104,10 @@ object Store {
             .putBoolean("failover", s.failover)
             .putBoolean("appLock", s.appLock)
             .putBoolean("secureScreen", s.secureScreen)
+            .putBoolean("advanced", s.advanced)
+            .putBoolean("advTransparent", s.advTransparent)
+            .putBoolean("advGuard", s.advGuard)
+            .putBoolean("advIpv6Off", s.advIpv6Off)
             .apply()
     }
 }

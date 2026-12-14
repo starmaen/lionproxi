@@ -15,6 +15,7 @@ class RelayService : Service() {
     }
 
     private var relay: ProxyRelay? = null
+    private var transparent: TransparentRelay? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -32,6 +33,7 @@ class RelayService : Service() {
                 relay = ProxyRelay(port) { Store.activeProfile() }.also { it.start() }
                 VpnState.relayRunning.value = true
                 VpnState.relayMessage.value = null
+                startTransparent()
             } catch (e: Exception) {
                 relay = null
                 VpnState.relayRunning.value = false
@@ -43,7 +45,42 @@ class RelayService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun startTransparent() {
+        val s = Store.settings.value
+        if (!s.advanced || !s.advTransparent) return
+        Thread {
+            try {
+                if (!Advanced.status.value.checked) Advanced.refresh()
+                if (!Advanced.status.value.privileged) {
+                    VpnState.relayMessage.value = "البث الشفاف يتطلب صلاحية روت"
+                    return@Thread
+                }
+                val t = TransparentRelay(Advanced.TCP_PORT, Advanced.DNS_PORT) { Store.activeProfile() }
+                t.start()
+                transparent = t
+                if (!Advanced.applyHotspot(Advanced.detectTetherIfaces())) {
+                    VpnState.relayMessage.value = "تعذر تفعيل قواعد البث الشفاف (راجع السجل)"
+                }
+            } catch (e: Throwable) {
+                VpnState.relayMessage.value = "البث الشفاف: ${e.message}"
+                AppLog.add("البث الشفاف فشل: ${e.message}")
+            }
+        }.start()
+    }
+
+    private fun stopTransparent() {
+        val t = transparent
+        transparent = null
+        if (t != null || Advanced.hotspotOn.value) {
+            Thread {
+                runCatching { t?.stop() }
+                runCatching { Advanced.removeHotspot() }
+            }.start()
+        }
+    }
+
     private fun stopRelay() {
+        stopTransparent()
         relay?.stop()
         relay = null
         VpnState.relayRunning.value = false
@@ -52,6 +89,7 @@ class RelayService : Service() {
     }
 
     override fun onDestroy() {
+        stopTransparent()
         relay?.stop()
         relay = null
         VpnState.relayRunning.value = false

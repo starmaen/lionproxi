@@ -46,6 +46,10 @@ data class AppSettings(
     val failover: Boolean = true,
     val appLock: Boolean = false,
     val secureScreen: Boolean = true,
+    val advanced: Boolean = false,
+    val advTransparent: Boolean = false,
+    val advGuard: Boolean = true,
+    val advIpv6Off: Boolean = false,
 )
 
 /** Days left until [expiry]: null = unknown, negative = expired. */

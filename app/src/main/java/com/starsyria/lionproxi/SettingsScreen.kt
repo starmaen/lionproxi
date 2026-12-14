@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,6 +38,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(modifier: Modifier = Modifier) {
@@ -52,6 +56,8 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("الإعدادات", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+
+        AdvancedCard(s)
 
         Text("DNS", fontWeight = FontWeight.SemiBold)
         Row(Modifier.fillMaxWidth().clickable { Store.update { it.copy(dnsMode = DnsMode.PROXY) } }, verticalAlignment = Alignment.CenterVertically) {
@@ -146,5 +152,101 @@ private fun SwitchRow(title: String, sub: String, checked: Boolean, onChange: (B
             Text(sub, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun AdvancedCard(s: AppSettings) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val st by Advanced.status.collectAsState()
+    val guardOn by Advanced.guardOn.collectAsState()
+    val ipv6Off by Advanced.ipv6Off.collectAsState()
+    val batteryOk by Advanced.batteryOk.collectAsState()
+    var busy by remember { mutableStateOf(false) }
+
+    fun check(then: (Advanced.Status) -> Unit = {}) {
+        busy = true
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { Advanced.refresh() }
+            busy = false
+            then(r)
+        }
+    }
+
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.weight(1f)) {
+                    Text("الوضع المتقدم (روت / Shizuku)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text("حماية وشفافية أعمق على مستوى النظام.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = s.advanced, onCheckedChange = { on ->
+                    Store.update { it.copy(advanced = on) }
+                    if (on) check { r ->
+                        Toast.makeText(
+                            ctx,
+                            if (r.active) "الوضع المتقدم يعمل — ${r.label}" else "لم يُكتشف روت أو Shizuku",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                })
+            }
+
+            if (s.advanced) {
+                when {
+                    busy -> Text("جارٍ الفحص… (قد يظهر طلب صلاحية روت)", fontSize = 13.sp)
+                    st.active -> Text("● يعمل — ${st.label}", color = Green, fontWeight = FontWeight.SemiBold)
+                    else -> Text("○ غير متاح: لم يُكتشف روت ولا Shizuku مفعّل بإذن", color = Red, fontSize = 13.sp)
+                }
+                Text(
+                    "روت: ${if (st.rootAvailable) "متاح" else "غير متاح"}  •  Shizuku: " +
+                        when {
+                            !st.shizukuRunning -> "غير شغّال"
+                            !st.shizukuGranted -> "شغّال (يحتاج إذناً)"
+                            else -> "مفعّل (uid ${st.shizukuUid})"
+                        },
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row {
+                    TextButton(enabled = !busy, onClick = { check() }) { Text("إعادة الفحص") }
+                    if (st.shizukuRunning && !st.shizukuGranted) {
+                        TextButton(onClick = { Advanced.requestShizuku() }) { Text("منح إذن Shizuku") }
+                    }
+                }
+
+                if (st.privileged) {
+                    SwitchRow(
+                        "جدار ناري ضد التسرب" + if (guardOn) "  ● يعمل" else "",
+                        "عند الاتصال يمنع أي حزمة تخرج من الشبكة الحقيقية خارج النفق (يتجاهل التطبيقات المستثناة).",
+                        s.advGuard,
+                    ) { v -> Store.update { it.copy(advGuard = v) } }
+                    SwitchRow(
+                        "تعطيل IPv6 في النظام أثناء الاتصال" + if (ipv6Off) "  ● يعمل" else "",
+                        "يمنع تسرب IPv6 من أي مسار. يُعاد تلقائياً عند الفصل.",
+                        s.advIpv6Off,
+                    ) { v -> Store.update { it.copy(advIpv6Off = v) } }
+                } else if (st.active) {
+                    Text("هذا الوضع (adb فقط) يتيح استثناء البطارية؛ الجدار والبث الشفاف يتطلبان صلاحية روت.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                if (st.active) {
+                    TextButton(onClick = {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { Advanced.exemptFromBattery() }
+                            Toast.makeText(ctx, if (ok) "تم الاستثناء من توفير البطارية" else "تعذر الاستثناء", Toast.LENGTH_LONG).show()
+                        }
+                    }) { Text(if (batteryOk) "✓ مستثنى من توفير البطارية" else "استثناء من توفير البطارية") }
+                }
+                if (st.privileged) {
+                    TextButton(onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { Advanced.emergencyReset() }
+                            Toast.makeText(ctx, "أُزيلت كل قواعد الحماية", Toast.LENGTH_LONG).show()
+                        }
+                    }) { Text("طوارئ: إزالة كل قواعد الحماية الآن") }
+                }
+            }
+        }
     }
 }

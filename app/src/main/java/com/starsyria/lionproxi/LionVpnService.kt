@@ -206,6 +206,8 @@ class LionVpnService : VpnService() {
         VpnState.set(ConnState.CONNECTED)
         goForeground("متصل — ${p.name}")
         AppLog.add("متصل عبر ${p.name}")
+        val st = Store.settings.value
+        if (st.advanced) scope.launch { runCatching { Advanced.onVpnConnected(st) } }
         startStats()
         startWatchdog(p)
         registerNetwork()
@@ -379,6 +381,9 @@ class LionVpnService : VpnService() {
     // ------------------------------------------------------------------ stop
 
     private fun cleanup() {
+        if (Advanced.guardOn.value || Advanced.ipv6Off.value) {
+            Thread { runCatching { Advanced.onVpnStopped() } }.start()
+        }
         statsJob?.cancel()
         watchJob?.cancel()
         stopEngine()

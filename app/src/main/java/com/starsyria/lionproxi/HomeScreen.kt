@@ -64,6 +64,10 @@ fun HomeScreen(modifier: Modifier = Modifier) {
     val active = profiles.firstOrNull { it.id == activeId }
     val currentName by VpnState.currentProfile.collectAsState()
     val settings by Store.settings.collectAsState()
+    val adv by Advanced.status.collectAsState()
+    val guardOn by Advanced.guardOn.collectAsState()
+    val hotspotOn by Advanced.hotspotOn.collectAsState()
+    val ipv6Off by Advanced.ipv6Off.collectAsState()
     var menu by remember { mutableStateOf(false) }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -103,6 +107,24 @@ fun HomeScreen(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Text("Lion Proxi", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+
+        if (settings.advanced && adv.active) {
+            val feats = buildList {
+                if (guardOn) add("جدار الحماية")
+                if (hotspotOn) add("بث شفاف")
+                if (ipv6Off) add("IPv6 معطّل")
+            }
+            Card(colors = CardDefaults.cardColors(containerColor = Green.copy(alpha = 0.18f)), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("⚡ الوضع المتقدم يعمل — ${adv.label}", fontWeight = FontWeight.SemiBold)
+                    if (feats.isNotEmpty()) Text(feats.joinToString("  •  "), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else if (settings.advanced) {
+            Card(colors = CardDefaults.cardColors(containerColor = Red.copy(alpha = 0.15f)), modifier = Modifier.fillMaxWidth()) {
+                Text("الوضع المتقدم مفعّل لكنه غير متاح (لا روت ولا Shizuku) — راجع الإعدادات.", Modifier.padding(12.dp), fontSize = 13.sp)
+            }
+        }
 
         Box(
             Modifier.padding(top = 12.dp).size(190.dp).clip(CircleShape).background(color).clickable { toggle() },

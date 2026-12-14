@@ -50,6 +50,8 @@ fun HotspotScreen(modifier: Modifier = Modifier) {
     val running by VpnState.relayRunning.collectAsState()
     val err by VpnState.relayMessage.collectAsState()
     val s by Store.settings.collectAsState()
+    val adv by Advanced.status.collectAsState()
+    val hotspotOn by Advanced.hotspotOn.collectAsState()
     var portText by remember(s.relayPort) { mutableStateOf(s.relayPort.toString()) }
     var addrs by remember { mutableStateOf(localAddresses()) }
 
@@ -86,6 +88,27 @@ fun HotspotScreen(modifier: Modifier = Modifier) {
             })
         }
         if (err != null) Text(err!!, color = Red)
+
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val canTransparent = s.advanced && adv.privileged
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f)) {
+                        Text("بث شفاف (تجريبي)", fontWeight = FontWeight.SemiBold)
+                        Text("الأجهزة المتصلة تمر عبر البروكسي تلقائياً بلا أي ضبط عليها (يتطلب روت).", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = s.advTransparent, enabled = canTransparent && !running, onCheckedChange = { v -> Store.update { it.copy(advTransparent = v) } })
+                }
+                when {
+                    !canTransparent -> Text("فعّل «الوضع المتقدم» بصلاحية الروت من الإعدادات أولاً.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    running && hotspotOn -> Text("● البث الشفاف يعمل", color = Green, fontWeight = FontWeight.SemiBold)
+                    s.advTransparent -> Text("سيُفعَّل عند تشغيل البث. شغّل Hotspot الهاتف أولاً.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (canTransparent) {
+                    Text("يعمل مع TCP وDNS. UDP الآخر (ألعاب/مكالمات) محجوب على الأجهزة المتصلة لمنع التسرب.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
