@@ -51,6 +51,11 @@ object Store {
             ipv6 = prefs.getBoolean("ipv6", d.ipv6),
             udpRelay = prefs.getBoolean("udpRelay", d.udpRelay),
             relayPort = prefs.getInt("relayPort", d.relayPort),
+            killSwitch = prefs.getBoolean("killSwitch", d.killSwitch),
+            autoReconnect = prefs.getBoolean("autoReconnect", d.autoReconnect),
+            failover = prefs.getBoolean("failover", d.failover),
+            appLock = prefs.getBoolean("appLock", d.appLock),
+            secureScreen = prefs.getBoolean("secureScreen", d.secureScreen),
         )
     }
 
@@ -90,6 +95,11 @@ object Store {
             .putBoolean("ipv6", s.ipv6)
             .putBoolean("udpRelay", s.udpRelay)
             .putInt("relayPort", s.relayPort)
+            .putBoolean("killSwitch", s.killSwitch)
+            .putBoolean("autoReconnect", s.autoReconnect)
+            .putBoolean("failover", s.failover)
+            .putBoolean("appLock", s.appLock)
+            .putBoolean("secureScreen", s.secureScreen)
             .apply()
     }
 }

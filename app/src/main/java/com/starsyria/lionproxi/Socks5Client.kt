@@ -76,7 +76,7 @@ object Socks5Client {
 }
 
 object ProxyTester {
-    data class Result(val ok: Boolean, val message: String)
+    data class Result(val ok: Boolean, val message: String, val ms: Long = -1)
 
     fun test(p: ProxyProfile): Result {
         val t0 = System.nanoTime()
@@ -88,13 +88,60 @@ object ProxyTester {
                 s.getOutputStream().flush()
                 val line = BufferedReader(InputStreamReader(s.getInputStream())).readLine()
                 val ms = (System.nanoTime() - t0) / 1_000_000
-                if (line != null && line.startsWith("HTTP/")) Result(true, "البروكسي يعمل ✓ (${ms}ms)")
+                if (line != null && line.startsWith("HTTP/")) Result(true, "البروكسي يعمل ✓ (${ms}ms)", ms)
                 else Result(false, "البروكسي اتصل لكنه لم يمرر البيانات")
             } finally {
                 closeQuiet(s)
             }
         } catch (e: Exception) {
             Result(false, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** Cheap health probe: SOCKS handshake + CONNECT only. */
+    fun quickCheck(p: ProxyProfile): Boolean = try {
+        closeQuiet(Socks5Client.connect(p, "example.com", 80, 6000))
+        true
+    } catch (e: Exception) {
+        false
+    }
+}
+
+object LeakTest {
+    data class Info(val ip: String, val country: String, val isp: String)
+    data class Result(val real: Info?, val exit: Info?, val error: String?)
+
+    private const val PATH = "/json/?fields=status,query,country,isp"
+
+    private fun fetch(open: () -> Socket): Info? {
+        val s = open()
+        try {
+            s.soTimeout = 10000
+            s.getOutputStream().write("GET $PATH HTTP/1.0\r\nHost: ip-api.com\r\nConnection: close\r\n\r\n".toByteArray())
+            s.getOutputStream().flush()
+            val text = s.getInputStream().readBytes().toString(Charsets.UTF_8)
+            val a = text.indexOf('{')
+            val b = text.lastIndexOf('}')
+            if (a < 0 || b < a) return null
+            val j = org.json.JSONObject(text.substring(a, b + 1))
+            if (j.optString("status") != "success") return null
+            return Info(j.optString("query"), j.optString("country"), j.optString("isp"))
+        } finally {
+            closeQuiet(s)
+        }
+    }
+
+    fun run(p: ProxyProfile): Result {
+        val real = try {
+            fetch { Socket().also { it.connect(InetSocketAddress("ip-api.com", 80), 8000) } }
+        } catch (e: Exception) {
+            null
+        }
+        return try {
+            val exit = fetch { Socks5Client.connect(p, "ip-api.com", 80, 8000) }
+            Result(real, exit, if (exit == null) "تعذر قراءة عنوان الخروج" else null)
+        } catch (e: Exception) {
+            Result(real, null, e.message ?: e.javaClass.simpleName)
         }
     }
 }

@@ -10,10 +10,11 @@ data class ProxyProfile(
     val port: Int,
     val username: String = "",
     val password: String = "",
+    val expiry: Long = 0L, // end of the subscription (epoch millis), 0 = unknown
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("name", name).put("host", host).put("port", port)
-        .put("username", username).put("password", password)
+        .put("username", username).put("password", password).put("expiry", expiry)
 
     companion object {
         fun fromJson(o: JSONObject) = ProxyProfile(
@@ -23,6 +24,7 @@ data class ProxyProfile(
             port = o.getInt("port"),
             username = o.optString("username", ""),
             password = o.optString("password", ""),
+            expiry = o.optLong("expiry", 0L),
         )
     }
 }
@@ -39,4 +41,30 @@ data class AppSettings(
     val ipv6: Boolean = false,
     val udpRelay: Boolean = true,
     val relayPort: Int = 8080,
+    val killSwitch: Boolean = true,
+    val autoReconnect: Boolean = true,
+    val failover: Boolean = true,
+    val appLock: Boolean = false,
+    val secureScreen: Boolean = true,
 )
+
+/** Days left until [expiry]: null = unknown, negative = expired. */
+fun daysLeft(expiry: Long): Long? =
+    if (expiry <= 0) null else Math.floorDiv(expiry - System.currentTimeMillis(), 86_400_000L)
+
+fun expiryText(expiry: Long): String? = daysLeft(expiry)?.let {
+    when {
+        it < 0 -> "الاشتراك منتهي"
+        it == 0L -> "ينتهي اليوم"
+        else -> "متبقي $it يوم"
+    }
+}
+
+fun parseExpiry(text: String): Long? = try {
+    java.time.LocalDate.parse(text.trim()).plusDays(1).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+} catch (e: Exception) {
+    null
+}
+
+fun formatExpiry(expiry: Long): String =
+    if (expiry <= 0) "" else java.time.Instant.ofEpochMilli(expiry - 1).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()

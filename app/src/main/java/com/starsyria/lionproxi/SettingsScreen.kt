@@ -1,5 +1,8 @@
 package com.starsyria.lionproxi
 
+import android.content.Intent
+import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -25,6 +29,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -32,6 +40,9 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 fun SettingsScreen(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val clip = LocalClipboardManager.current
+    val logs by AppLog.lines.collectAsState()
     val s by Store.settings.collectAsState()
     var mtuText by remember(s.mtu) { mutableStateOf(s.mtu.toString()) }
     var dnsText by remember(s.customDns) { mutableStateOf(s.customDns) }
@@ -78,6 +89,42 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         SwitchRow("ترحيل UDP عبر SOCKS5", "للألعاب والمكالمات. يحتاج دعم UDP ASSOCIATE من مزود البروكسي.", s.udpRelay) { v -> Store.update { it.copy(udpRelay = v) } }
 
         Text("التغييرات تُطبَّق عند الاتصال التالي.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        Text("الحماية والاستقرار", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+        SwitchRow("قاطع الطوارئ (Kill Switch)", "عند سقوط البروكسي تُحجب الحركة بدل أن تخرج بدون حماية.", s.killSwitch) { v -> Store.update { it.copy(killSwitch = v) } }
+        SwitchRow("إعادة الاتصال تلقائياً", "عند تغيّر الشبكة (واي فاي ↔ بيانات) أو انقطاع البروكسي.", s.autoReconnect) { v -> Store.update { it.copy(autoReconnect = v) } }
+        SwitchRow("التبديل التلقائي بين البروكسيات", "إن فشل البروكسي الحالي ينتقل لبروكسي آخر من قائمتك (غير المنتهي).", s.failover) { v -> Store.update { it.copy(failover = v) } }
+        SwitchRow("حماية الشاشة", "يمنع لقطات الشاشة وتسجيلها ويخفي المعاينة في التطبيقات الأخيرة.", s.secureScreen) { v -> Store.update { it.copy(secureScreen = v) } }
+        SwitchRow("قفل التطبيق", "بصمة أو قفل الشاشة عند فتح التطبيق.", s.appLock) { v ->
+            if (v && !canUseBiometric(ctx)) {
+                Toast.makeText(ctx, "فعّل بصمة أو قفل شاشة في إعدادات الهاتف أولاً", Toast.LENGTH_LONG).show()
+            } else {
+                Store.update { it.copy(appLock = v) }
+            }
+        }
+        TextButton(onClick = {
+            try { ctx.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) } catch (_: Exception) {}
+        }) { Text("إعدادات VPN في النظام ← فعّل «حظر الاتصالات بدون VPN» لحماية أقوى") }
+        Text(
+            "زر سريع: اسحب شريط الإعدادات السريعة ← تحرير ← أضف «Lion Proxi» للاتصال بلمسة واحدة.",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("سجل الاتصال", fontWeight = FontWeight.SemiBold)
+                    Row {
+                        TextButton(onClick = { clip.setText(AnnotatedString(logs.joinToString("\n"))) }) { Text("نسخ") }
+                        TextButton(onClick = { AppLog.clear() }) { Text("مسح") }
+                    }
+                }
+                if (logs.isEmpty()) Text("لا أحداث بعد.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                logs.takeLast(40).reversed().forEach {
+                    Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
+            }
+        }
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -2,11 +2,13 @@ package com.starsyria.lionproxi
 
 import kotlinx.coroutines.flow.MutableStateFlow
 
-enum class ConnState { DISCONNECTED, CONNECTING, CONNECTED, ERROR }
+enum class ConnState { DISCONNECTED, CONNECTING, CONNECTED, RECONNECTING, ERROR }
 
 object VpnState {
     val state = MutableStateFlow(ConnState.DISCONNECTED)
     val message = MutableStateFlow<String?>(null)
+    val currentProfile = MutableStateFlow<String?>(null)
+    val latency = MutableStateFlow<Map<String, Long>>(emptyMap()) // profile id -> ms, -1 = failed
     val rxBytes = MutableStateFlow(0L)
     val txBytes = MutableStateFlow(0L)
     val rxSpeed = MutableStateFlow(0L)

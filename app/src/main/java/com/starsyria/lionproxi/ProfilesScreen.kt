@@ -2,6 +2,8 @@ package com.starsyria.lionproxi
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Box
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -53,8 +56,29 @@ fun ProfilesScreen(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val profiles by Store.profiles.collectAsState()
     val activeId by Store.activeId.collectAsState()
+    val latency by VpnState.latency.collectAsState()
     var editing by remember { mutableStateOf<ProxyProfile?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var askExportPass by remember { mutableStateOf(false) }
+    var exportPass by remember { mutableStateOf<String?>(null) }
+    var importUri by remember { mutableStateOf<Uri?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val pass = exportPass
+        exportPass = null
+        if (uri != null && pass != null) {
+            try {
+                val enc = Backup.encrypt(Backup.toJson(Store.profiles.value), pass.toCharArray())
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(enc.toByteArray()) }
+                Toast.makeText(ctx, "تم التصدير (مشفّر)", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Toast.makeText(ctx, "فشل التصدير: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importUri = uri
+    }
 
     Box(modifier.fillMaxSize()) {
         if (profiles.isEmpty()) {
@@ -65,6 +89,22 @@ fun ProfilesScreen(modifier: Modifier = Modifier) {
             )
         }
         LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(enabled = profiles.isNotEmpty(), onClick = {
+                        Toast.makeText(ctx, "جارٍ فحص كل البروكسيات…", Toast.LENGTH_SHORT).show()
+                        scope.launch {
+                            profiles.forEach { p ->
+                                val r = withContext(Dispatchers.IO) { ProxyTester.test(p) }
+                                VpnState.latency.update { it + (p.id to (if (r.ok) r.ms else -1L)) }
+                            }
+                            Toast.makeText(ctx, "اكتمل الفحص", Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text("فحص الكل") }
+                    TextButton(enabled = profiles.isNotEmpty(), onClick = { askExportPass = true }) { Text("تصدير") }
+                    TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) { Text("استيراد") }
+                }
+            }
             items(profiles, key = { it.id }) { p ->
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Column(Modifier.padding(12.dp)) {
@@ -76,6 +116,16 @@ fun ProfilesScreen(modifier: Modifier = Modifier) {
                                     "${p.host}:${p.port}" + if (p.username.isNotEmpty()) "  •  مصادقة" else "",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp,
                                 )
+                                latency[p.id]?.let { ms ->
+                                    Text(
+                                        if (ms >= 0) "الاستجابة: ${ms}ms" else "آخر فحص: فشل",
+                                        fontSize = 12.sp, color = if (ms >= 0) Green else Red,
+                                    )
+                                }
+                                expiryText(p.expiry)?.let { t ->
+                                    val d = daysLeft(p.expiry) ?: 99
+                                    Text(t, fontSize = 12.sp, color = if (d <= 3) Red else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -83,6 +133,7 @@ fun ProfilesScreen(modifier: Modifier = Modifier) {
                                 Toast.makeText(ctx, "جارٍ الفحص…", Toast.LENGTH_SHORT).show()
                                 scope.launch {
                                     val r = withContext(Dispatchers.IO) { ProxyTester.test(p) }
+                                    VpnState.latency.update { it + (p.id to (if (r.ok) r.ms else -1L)) }
                                     Toast.makeText(ctx, r.message, Toast.LENGTH_LONG).show()
                                 }
                             }) { Text("فحص") }
@@ -96,6 +147,27 @@ fun ProfilesScreen(modifier: Modifier = Modifier) {
         }
         FloatingActionButton(onClick = { adding = true }, modifier = Modifier.align(Alignment.BottomStart).padding(20.dp)) {
             Icon(Icons.Default.Add, contentDescription = "إضافة")
+        }
+    }
+
+    if (askExportPass) {
+        PasswordDialog("كلمة مرور لحماية النسخة", { askExportPass = false }) { pw ->
+            exportPass = pw
+            askExportPass = false
+            exportLauncher.launch("lionproxi-backup.lpx")
+        }
+    }
+    importUri?.let { uri ->
+        PasswordDialog("كلمة مرور النسخة", { importUri = null }) { pw ->
+            importUri = null
+            try {
+                val text = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }
+                val list = Backup.fromJson(Backup.decrypt(text, pw.toCharArray()))
+                list.forEach { Store.saveProfile(it) }
+                Toast.makeText(ctx, "تم استيراد ${list.size} بروكسي", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Toast.makeText(ctx, e.message ?: "فشل الاستيراد", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -115,6 +187,7 @@ private fun ProfileDialog(initial: ProxyProfile?, onDismiss: () -> Unit, onSave:
     var port by remember { mutableStateOf(initial?.port?.toString() ?: "") }
     var user by remember { mutableStateOf(initial?.username ?: "") }
     var pass by remember { mutableStateOf(initial?.password ?: "") }
+    var expiry by remember { mutableStateOf(formatExpiry(initial?.expiry ?: 0L)) }
     var show by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -159,6 +232,10 @@ private fun ProfileDialog(initial: ProxyProfile?, onDismiss: () -> Unit, onSave:
                     visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                OutlinedTextField(
+                    expiry, { expiry = it.trim() }, label = { Text("انتهاء الاشتراك YYYY-MM-DD (اختياري)") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 TextButton(onClick = { show = !show }) { Text(if (show) "إخفاء كلمة المرور" else "إظهار كلمة المرور") }
                 Text("النوع المدعوم: SOCKS5 (مع أو بدون مصادقة).", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (error != null) Text(error!!, color = Red, fontSize = 13.sp)
@@ -167,19 +244,39 @@ private fun ProfileDialog(initial: ProxyProfile?, onDismiss: () -> Unit, onSave:
         confirmButton = {
             Button(onClick = {
                 val p = port.toIntOrNull()
+                val ex = if (expiry.isBlank()) 0L else parseExpiry(expiry)
                 if (host.isBlank() || p == null || p !in 1..65535) {
                     error = "أدخل الخادم ومنفذاً صحيحاً (1–65535)"
+                } else if (ex == null) {
+                    error = "صيغة التاريخ: 2026-12-31"
                 } else {
                     onSave(
                         ProxyProfile(
                             id = initial?.id ?: java.util.UUID.randomUUID().toString(),
                             name = name.ifBlank { host },
-                            host = host, port = p, username = user, password = pass,
+                            host = host, port = p, username = user, password = pass, expiry = ex,
                         ),
                     )
                 }
             }) { Text("حفظ") }
         },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } },
+    )
+}
+
+@Composable
+private fun PasswordDialog(title: String, onDismiss: () -> Unit, onOk: (String) -> Unit) {
+    var pass by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                pass, { pass = it }, label = { Text("كلمة المرور (4 أحرف على الأقل)") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = { Button(enabled = pass.length >= 4, onClick = { onOk(pass) }) { Text("موافق") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } },
     )
 }

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -35,6 +36,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +46,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun HomeScreen(modifier: Modifier = Modifier) {
@@ -57,6 +62,8 @@ fun HomeScreen(modifier: Modifier = Modifier) {
     val profiles by Store.profiles.collectAsState()
     val activeId by Store.activeId.collectAsState()
     val active = profiles.firstOrNull { it.id == activeId }
+    val currentName by VpnState.currentProfile.collectAsState()
+    val settings by Store.settings.collectAsState()
     var menu by remember { mutableStateOf(false) }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -64,7 +71,7 @@ fun HomeScreen(modifier: Modifier = Modifier) {
     }
 
     fun toggle() {
-        if (state == ConnState.CONNECTED || state == ConnState.CONNECTING) {
+        if (state == ConnState.CONNECTED || state == ConnState.CONNECTING || state == ConnState.RECONNECTING) {
             stopVpn(ctx)
             return
         }
@@ -78,13 +85,14 @@ fun HomeScreen(modifier: Modifier = Modifier) {
 
     val color = when (state) {
         ConnState.CONNECTED -> Green
-        ConnState.CONNECTING -> Color(0xFFE0A030)
+        ConnState.CONNECTING, ConnState.RECONNECTING -> Color(0xFFE0A030)
         ConnState.ERROR -> Red
         ConnState.DISCONNECTED -> MaterialTheme.colorScheme.primary
     }
     val label = when (state) {
         ConnState.CONNECTED -> "متصل"
         ConnState.CONNECTING -> "جارٍ الاتصال…"
+        ConnState.RECONNECTING -> "إعادة الاتصال…"
         ConnState.ERROR -> "فشل الاتصال"
         ConnState.DISCONNECTED -> "غير متصل"
     }
@@ -102,7 +110,7 @@ fun HomeScreen(modifier: Modifier = Modifier) {
         ) {
             val icon = when (state) {
                 ConnState.CONNECTED -> Icons.Default.Check
-                ConnState.CONNECTING -> Icons.Default.Refresh
+                ConnState.CONNECTING, ConnState.RECONNECTING -> Icons.Default.Refresh
                 ConnState.ERROR -> Icons.Default.Warning
                 ConnState.DISCONNECTED -> Icons.Default.PlayArrow
             }
@@ -110,7 +118,7 @@ fun HomeScreen(modifier: Modifier = Modifier) {
         }
         Text(label, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         Text(
-            if (state == ConnState.CONNECTED || state == ConnState.CONNECTING) "اضغط للإيقاف" else "اضغط للاتصال",
+            if (state == ConnState.CONNECTED || state == ConnState.CONNECTING || state == ConnState.RECONNECTING) "اضغط للإيقاف" else "اضغط للاتصال",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
@@ -120,11 +128,29 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             }
         }
 
+        if (state == ConnState.RECONNECTING && msg != null) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE0A030).copy(alpha = 0.2f)), modifier = Modifier.fillMaxWidth()) {
+                Text(msg ?: "", Modifier.padding(14.dp))
+            }
+        }
+        if (state == ConnState.CONNECTED && currentName != null && active != null && currentName != active.name) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer), modifier = Modifier.fillMaxWidth()) {
+                Text("تم التبديل تلقائياً إلى: $currentName", Modifier.padding(14.dp))
+            }
+        }
+        val left = active?.let { daysLeft(it.expiry) }
+        if (active != null && left != null && left <= 3) {
+            Card(colors = CardDefaults.cardColors(containerColor = Red.copy(alpha = 0.18f)), modifier = Modifier.fillMaxWidth()) {
+                Text("${active.name}: ${expiryText(active.expiry)}", Modifier.padding(14.dp))
+            }
+        }
+
         Card(modifier = Modifier.fillMaxWidth().clickable { menu = true }) {
             Column(Modifier.padding(16.dp)) {
                 Text("البروكسي الحالي", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                 Text(active?.name ?: "لا يوجد — اضغط للاختيار", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 if (active != null) Text("${active.host}:${active.port}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (active != null) expiryText(active.expiry)?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 profiles.forEach { p ->
@@ -132,7 +158,7 @@ fun HomeScreen(modifier: Modifier = Modifier) {
                 }
             }
         }
-        if (state == ConnState.CONNECTED || state == ConnState.CONNECTING) {
+        if (state == ConnState.CONNECTED || state == ConnState.CONNECTING || state == ConnState.RECONNECTING) {
             Text("لتغيير البروكسي أو الإعدادات: افصل ثم اتصل من جديد", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
         }
 
@@ -140,6 +166,55 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 StatCard("تنزيل", "${formatBytes(rxSpeed)}/ث", formatBytes(rx), Modifier.weight(1f))
                 StatCard("رفع", "${formatBytes(txSpeed)}/ث", formatBytes(tx), Modifier.weight(1f))
+            }
+        }
+
+        if (settings.killSwitch) {
+            Text("قاطع الطوارئ مفعّل: عند سقوط البروكسي تُحجب الحركة بدل أن تتسرب.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        LeakTestCard(active, settings)
+    }
+}
+
+@Composable
+private fun LeakTestCard(active: ProxyProfile?, settings: AppSettings) {
+    val scope = rememberCoroutineScope()
+    var running by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<LeakTest.Result?>(null) }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("فحص التسريب", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Text("يقارن عنوانك الحقيقي بعنوان الخروج عبر البروكسي.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(
+                enabled = active != null && !running,
+                onClick = {
+                    running = true
+                    scope.launch {
+                        result = withContext(Dispatchers.IO) { LeakTest.run(active!!) }
+                        running = false
+                    }
+                },
+            ) { Text(if (running) "جارٍ الفحص…" else "ابدأ الفحص") }
+
+            result?.let { r ->
+                r.real?.let { Text("عنوانك الحقيقي: ${it.ip} — ${it.country} — ${it.isp}", fontSize = 13.sp) }
+                    ?: Text("تعذر قراءة عنوانك الحقيقي (لا إنترنت مباشر؟)", fontSize = 13.sp)
+                r.exit?.let { Text("عنوان الخروج: ${it.ip} — ${it.country} — ${it.isp}", fontSize = 13.sp) }
+                if (r.error != null) Text(r.error, color = Red, fontSize = 13.sp)
+                if (r.real != null && r.exit != null) {
+                    if (r.real.ip == r.exit.ip) Text("⚠ العنوانان متطابقان: البروكسي لا يخفي عنوانك.", color = Red, fontSize = 13.sp)
+                    else Text("✓ عنوانك الحقيقي مخفي.", color = Green, fontSize = 13.sp)
+                }
+                Text(
+                    if (settings.dnsMode == DnsMode.PROXY) "✓ DNS يُحل عند البروكسي (لا تسريب DNS)."
+                    else "DNS مخصص: يمر عبر النفق ويحتاج دعم UDP من البروكسي.",
+                    fontSize = 13.sp,
+                )
+                Text(
+                    if (settings.ipv6) "IPv6 مفعّل داخل النفق." else "✓ IPv6 محجوب داخل النفق (لا تسريب IPv6).",
+                    fontSize = 13.sp,
+                )
             }
         }
     }
