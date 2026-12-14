@@ -23,6 +23,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.InetAddress
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -34,6 +36,7 @@ class LionVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.starsyria.lionproxi.START"
         const val ACTION_STOP = "com.starsyria.lionproxi.STOP"
+        const val ACTION_BEST = "com.starsyria.lionproxi.BEST"
         private const val NOTIF_ID = 1
         private const val TUN_V4 = "198.18.0.1"
         private const val TUN_V6 = "fc00::1"
@@ -55,12 +58,21 @@ class LionVpnService : VpnService() {
     @Volatile private var userStopped = false
     @Volatile private var lastNetwork: Network? = null
     @Volatile private var netLost = false
+    @Volatile private var forceBest = false
 
     // ------------------------------------------------------------------ lifecycle
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             teardown()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_BEST) {
+            if (VpnState.state.value == ConnState.CONNECTED) {
+                forceBest = true
+                AppLog.add("طلب التبديل لأسرع بروكسي")
+                triggerRecovery("التبديل لأسرع بروكسي")
+            }
             return START_NOT_STICKY
         }
         goForeground("جارٍ الاتصال…")
@@ -112,17 +124,58 @@ class LionVpnService : VpnService() {
         return listOf(active) + all.filter { it.id != active.id && (it.expiry == 0L || it.expiry > now) }
     }
 
-    /** Tests candidates in order (active first, then fail-over list) and returns the first working one. */
+    private fun autoCandidates(): List<ProxyProfile> {
+        val now = System.currentTimeMillis()
+        val ok = Store.profiles.value.filter { it.expiry == 0L || it.expiry > now }
+        return ok.ifEmpty { Store.profiles.value }
+    }
+
+    /** Picks the proxy: fastest of all (auto mode) or first working one (active, then fail-over list). */
     private fun pickWorkingProfile(): ProxyProfile {
-        val list = candidates()
+        val auto = Store.settings.value.autoBest || forceBest
+        val list = if (auto) autoCandidates() else candidates()
         if (list.isEmpty()) throw IllegalStateException("اختر ملف بروكسي أولاً")
+
+        if (auto && list.size > 1) {
+            val pool = Executors.newFixedThreadPool(minOf(list.size, 6))
+            try {
+                val futures = list.map { p -> p to pool.submit<ProxyTester.Result> { ProxyTester.test(p) } }
+                var best: Pair<ProxyProfile, Long>? = null
+                var firstErr: String? = null
+                for ((p, f) in futures) {
+                    val r = try {
+                        f.get(25, TimeUnit.SECONDS)
+                    } catch (e: Exception) {
+                        ProxyTester.Result(false, e.message ?: "timeout")
+                    }
+                    AppLog.add("فحص ${p.name}: ${r.message}")
+                    VpnState.latency.update { it + (p.id to (if (r.ok) r.ms else -1L)) }
+                    val b = best
+                    if (r.ok && (b == null || r.ms < b.second)) best = p to r.ms
+                    else if (!r.ok && firstErr == null) firstErr = "${p.name}: ${r.message}"
+                }
+                val b = best
+                if (b != null) {
+                    AppLog.add("الأسرع: ${b.first.name} (${b.second}ms)")
+                    forceBest = false
+                    return b.first
+                }
+                throw IllegalStateException("تعذر استخدام البروكسي — $firstErr")
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+
         var firstErr: String? = null
         for (p in list) {
             if (userStopped) throw IllegalStateException("تم الإيقاف")
             val r = ProxyTester.test(p)
             AppLog.add("فحص ${p.name}: ${r.message}")
             VpnState.latency.update { it + (p.id to (if (r.ok) r.ms else -1L)) }
-            if (r.ok) return p
+            if (r.ok) {
+                forceBest = false
+                return p
+            }
             if (firstErr == null) firstErr = "${p.name}: ${r.message}"
         }
         throw IllegalStateException("تعذر استخدام البروكسي — $firstErr")
@@ -238,6 +291,7 @@ class LionVpnService : VpnService() {
         statsJob = scope.launch {
             var lastRx = 0L
             var lastTx = 0L
+            var ticks = 0
             while (isActive) {
                 delay(1000)
                 val st = runCatching { TProxyService.TProxyGetStats() }.getOrNull() ?: continue
@@ -248,10 +302,30 @@ class LionVpnService : VpnService() {
                 VpnState.rxBytes.value = baseRx + rx
                 VpnState.txSpeed.value = (tx - lastTx).coerceAtLeast(0)
                 VpnState.rxSpeed.value = (rx - lastRx).coerceAtLeast(0)
+                Usage.add((tx - lastTx).coerceAtLeast(0) + (rx - lastRx).coerceAtLeast(0))
                 lastTx = tx
                 lastRx = rx
+                if (++ticks % 15 == 0 && checkCap()) break
             }
         }
+    }
+
+    /** Monthly data cap: alert once, optionally disconnect. Returns true if the connection was stopped. */
+    private fun checkCap(): Boolean {
+        val s = Store.settings.value
+        val cap = s.capMb.toLong() * 1024 * 1024
+        if (cap <= 0 || Usage.month.value < cap) return false
+        if (!Usage.capNotified()) {
+            Usage.markCapNotified()
+            Notif.alert(this, "تم بلوغ سقف الاستهلاك الشهري", "استهلكت ${formatBytes(Usage.month.value)} هذا الشهر")
+            AppLog.add("بلغ الاستهلاك الشهري السقف المحدد")
+        }
+        if (s.capDisconnect) {
+            AppLog.add("قطع الاتصال بسبب بلوغ سقف الاستهلاك")
+            teardown()
+            return true
+        }
+        return false
     }
 
     private fun startWatchdog(p: ProxyProfile) {
@@ -381,6 +455,7 @@ class LionVpnService : VpnService() {
     // ------------------------------------------------------------------ stop
 
     private fun cleanup() {
+        Usage.save()
         if (Advanced.guardOn.value || Advanced.ipv6Off.value) {
             Thread { runCatching { Advanced.onVpnStopped() } }.start()
         }

@@ -5,6 +5,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,7 +21,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,6 +49,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
     val logs by AppLog.lines.collectAsState()
     val s by Store.settings.collectAsState()
     var mtuText by remember(s.mtu) { mutableStateOf(s.mtu.toString()) }
+    var capText by remember(s.capMb) { mutableStateOf(s.capMb.toString()) }
     var dnsText by remember(s.customDns) { mutableStateOf(s.customDns) }
 
     Column(
@@ -56,6 +57,16 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("الإعدادات", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+
+        // language
+        Text("اللغة / Language", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = s.lang == Lang.AR, onClick = { Store.update { it.copy(lang = Lang.AR) } })
+            androidx.compose.material3.Text("العربية", Modifier.clickable { Store.update { it.copy(lang = Lang.AR) } })
+            Box(Modifier.padding(horizontal = 12.dp))
+            RadioButton(selected = s.lang == Lang.EN, onClick = { Store.update { it.copy(lang = Lang.EN) } })
+            androidx.compose.material3.Text("English", Modifier.clickable { Store.update { it.copy(lang = Lang.EN) } })
+        }
 
         AdvancedCard(s)
 
@@ -96,6 +107,21 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
 
         Text("التغييرات تُطبَّق عند الاتصال التالي.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
+        Text("الاتصال التلقائي والاستهلاك", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+        SwitchRow("اختيار تلقائي لأسرع بروكسي", "عند الاتصال يقيس كل بروكسياتك ويختار الأسرع (زر «أسرع بروكسي» في الرئيسية للتبديل أثناء الاتصال).", s.autoBest) { v -> Store.update { it.copy(autoBest = v) } }
+        SwitchRow("الاتصال تلقائياً عند تشغيل الهاتف", "يتطلب منح إذن VPN مرة واحدة من داخل التطبيق.", s.autoOnBoot) { v -> Store.update { it.copy(autoOnBoot = v) } }
+        SwitchRow("الاتصال تلقائياً عند فتح التطبيق", "يتصل بمجرد فتح التطبيق إن كان غير متصل.", s.autoOnOpen) { v -> Store.update { it.copy(autoOnOpen = v) } }
+        OutlinedTextField(
+            capText,
+            { v ->
+                capText = v.filter(Char::isDigit)
+                Store.update { it.copy(capMb = capText.toIntOrNull() ?: 0) }
+            },
+            label = { Text("سقف الاستهلاك الشهري (MB) — 0 يعني بلا سقف") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
+        )
+        SwitchRow("قطع الاتصال عند بلوغ السقف", "وإلا يكتفي بإرسال تنبيه.", s.capDisconnect) { v -> Store.update { it.copy(capDisconnect = v) } }
+
         Text("الحماية والاستقرار", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
         SwitchRow("قاطع الطوارئ (Kill Switch)", "عند سقوط البروكسي تُحجب الحركة بدل أن تخرج بدون حماية.", s.killSwitch) { v -> Store.update { it.copy(killSwitch = v) } }
         SwitchRow("إعادة الاتصال تلقائياً", "عند تغيّر الشبكة (واي فاي ↔ بيانات) أو انقطاع البروكسي.", s.autoReconnect) { v -> Store.update { it.copy(autoReconnect = v) } }
@@ -103,7 +129,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         SwitchRow("حماية الشاشة", "يمنع لقطات الشاشة وتسجيلها ويخفي المعاينة في التطبيقات الأخيرة.", s.secureScreen) { v -> Store.update { it.copy(secureScreen = v) } }
         SwitchRow("قفل التطبيق", "بصمة أو قفل الشاشة عند فتح التطبيق.", s.appLock) { v ->
             if (v && !canUseBiometric(ctx)) {
-                Toast.makeText(ctx, "فعّل بصمة أو قفل شاشة في إعدادات الهاتف أولاً", Toast.LENGTH_LONG).show()
+                showToast(ctx, "فعّل بصمة أو قفل شاشة في إعدادات الهاتف أولاً")
             } else {
                 Store.update { it.copy(appLock = v) }
             }
@@ -184,11 +210,7 @@ private fun AdvancedCard(s: AppSettings) {
                 Switch(checked = s.advanced, onCheckedChange = { on ->
                     Store.update { it.copy(advanced = on) }
                     if (on) check { r ->
-                        Toast.makeText(
-                            ctx,
-                            if (r.active) "الوضع المتقدم يعمل — ${r.label}" else "لم يُكتشف روت أو Shizuku",
-                            Toast.LENGTH_LONG,
-                        ).show()
+                        showToast(ctx, if (r.active) "الوضع المتقدم يعمل — ${r.label}" else "لم يُكتشف روت أو Shizuku")
                     }
                 })
             }
@@ -199,15 +221,13 @@ private fun AdvancedCard(s: AppSettings) {
                     st.active -> Text("● يعمل — ${st.label}", color = Green, fontWeight = FontWeight.SemiBold)
                     else -> Text("○ غير متاح: لم يُكتشف روت ولا Shizuku مفعّل بإذن", color = Red, fontSize = 13.sp)
                 }
-                Text(
-                    "روت: ${if (st.rootAvailable) "متاح" else "غير متاح"}  •  Shizuku: " +
-                        when {
-                            !st.shizukuRunning -> "غير شغّال"
-                            !st.shizukuGranted -> "شغّال (يحتاج إذناً)"
-                            else -> "مفعّل (uid ${st.shizukuUid})"
-                        },
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                val rootTxt = if (st.rootAvailable) "متاح" else "غير متاح"
+                val shzTxt = when {
+                    !st.shizukuRunning -> "غير شغّال"
+                    !st.shizukuGranted -> "شغّال (يحتاج إذناً)"
+                    else -> "مفعّل (uid ${st.shizukuUid})"
+                }
+                Text("روت: $rootTxt  •  Shizuku: $shzTxt", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row {
                     TextButton(enabled = !busy, onClick = { check() }) { Text("إعادة الفحص") }
                     if (st.shizukuRunning && !st.shizukuGranted) {
@@ -234,7 +254,7 @@ private fun AdvancedCard(s: AppSettings) {
                     TextButton(onClick = {
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) { Advanced.exemptFromBattery() }
-                            Toast.makeText(ctx, if (ok) "تم الاستثناء من توفير البطارية" else "تعذر الاستثناء", Toast.LENGTH_LONG).show()
+                            showToast(ctx, if (ok) "تم الاستثناء من توفير البطارية" else "تعذر الاستثناء")
                         }
                     }) { Text(if (batteryOk) "✓ مستثنى من توفير البطارية" else "استثناء من توفير البطارية") }
                 }
@@ -242,7 +262,7 @@ private fun AdvancedCard(s: AppSettings) {
                     TextButton(onClick = {
                         scope.launch {
                             withContext(Dispatchers.IO) { Advanced.emergencyReset() }
-                            Toast.makeText(ctx, "أُزيلت كل قواعد الحماية", Toast.LENGTH_LONG).show()
+                            showToast(ctx, "أُزيلت كل قواعد الحماية")
                         }
                     }) { Text("طوارئ: إزالة كل قواعد الحماية الآن") }
                 }

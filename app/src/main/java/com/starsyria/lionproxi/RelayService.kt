@@ -47,7 +47,15 @@ class RelayService : Service() {
 
     private fun startTransparent() {
         val s = Store.settings.value
-        if (!s.advanced || !s.advTransparent) return
+        if (!s.advanced) return
+        Thread {
+            try {
+                if (!Advanced.status.value.checked) Advanced.refresh()
+                if (Advanced.status.value.privileged) Advanced.startAccounting()
+            } catch (_: Throwable) {
+            }
+        }.start()
+        if (!s.advTransparent) return
         Thread {
             try {
                 if (!Advanced.status.value.checked) Advanced.refresh()
@@ -71,10 +79,11 @@ class RelayService : Service() {
     private fun stopTransparent() {
         val t = transparent
         transparent = null
-        if (t != null || Advanced.hotspotOn.value) {
+        if (t != null || Advanced.hotspotOn.value || Store.settings.value.advanced) {
             Thread {
                 runCatching { t?.stop() }
                 runCatching { Advanced.removeHotspot() }
+                runCatching { Advanced.stopAccounting() }
             }.start()
         }
     }

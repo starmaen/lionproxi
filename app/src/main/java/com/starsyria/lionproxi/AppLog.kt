@@ -12,7 +12,7 @@ object AppLog {
 
     @Synchronized
     fun add(msg: String) {
-        lines.value = (lines.value + "${fmt.format(Date())}  $msg").takeLast(200)
+        lines.value = (lines.value + "${fmt.format(Date())}  ${tr(msg)}").takeLast(200)
     }
 
     fun clear() {

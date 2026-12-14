@@ -30,13 +30,13 @@ class LionTileService : TileService() {
         t.state = if (s == ConnState.CONNECTED) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         t.label = "Lion Proxi"
         if (Build.VERSION.SDK_INT >= 29) {
-            t.subtitle = when (s) {
+            t.subtitle = tr(when (s) {
                 ConnState.CONNECTED -> "متصل"
                 ConnState.CONNECTING -> "جارٍ الاتصال"
                 ConnState.RECONNECTING -> "إعادة الاتصال"
                 ConnState.ERROR -> "فشل"
                 ConnState.DISCONNECTED -> "غير متصل"
-            }
+            })
         }
         t.updateTile()
     }

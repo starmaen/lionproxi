@@ -29,7 +29,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,6 +50,10 @@ fun startVpn(ctx: Context) {
 
 fun stopVpn(ctx: Context) {
     ctx.startService(Intent(ctx, LionVpnService::class.java).setAction(LionVpnService.ACTION_STOP))
+}
+
+fun switchToBest(ctx: Context) {
+    ctx.startService(Intent(ctx, LionVpnService::class.java).setAction(LionVpnService.ACTION_BEST))
 }
 
 fun startRelay(ctx: Context) {
@@ -98,6 +101,16 @@ class MainActivity : FragmentActivity() {
             }
         }
         if (locked) authenticate()
+        autoConnectOnOpen()
+    }
+
+    private fun autoConnectOnOpen() {
+        val s = Store.settings.value
+        if (s.autoOnOpen && !locked && VpnState.state.value == ConnState.DISCONNECTED &&
+            Store.activeProfile() != null && android.net.VpnService.prepare(this) == null
+        ) {
+            startVpn(this)
+        }
     }
 
     override fun onStop() {
@@ -146,9 +159,13 @@ fun LockScreen(onUnlock: () -> Unit) {
     }
 }
 
+object Nav {
+    var tab by mutableIntStateOf(0)
+}
+
 @Composable
 fun AppRoot() {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by Nav::tab
     val items = listOf(
         "الرئيسية" to Icons.Default.Home,
         "البروكسي" to Icons.Default.Person,

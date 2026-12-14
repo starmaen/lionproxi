@@ -60,6 +60,12 @@ object Store {
             advTransparent = prefs.getBoolean("advTransparent", d.advTransparent),
             advGuard = prefs.getBoolean("advGuard", d.advGuard),
             advIpv6Off = prefs.getBoolean("advIpv6Off", d.advIpv6Off),
+            lang = runCatching { Lang.valueOf(prefs.getString("lang", "AR")!!) }.getOrDefault(d.lang),
+            autoBest = prefs.getBoolean("autoBest", d.autoBest),
+            autoOnBoot = prefs.getBoolean("autoOnBoot", d.autoOnBoot),
+            autoOnOpen = prefs.getBoolean("autoOnOpen", d.autoOnOpen),
+            capMb = prefs.getInt("capMb", d.capMb),
+            capDisconnect = prefs.getBoolean("capDisconnect", d.capDisconnect),
         )
     }
 
@@ -108,6 +114,12 @@ object Store {
             .putBoolean("advTransparent", s.advTransparent)
             .putBoolean("advGuard", s.advGuard)
             .putBoolean("advIpv6Off", s.advIpv6Off)
+            .putString("lang", s.lang.name)
+            .putBoolean("autoBest", s.autoBest)
+            .putBoolean("autoOnBoot", s.autoOnBoot)
+            .putBoolean("autoOnOpen", s.autoOnOpen)
+            .putInt("capMb", s.capMb)
+            .putBoolean("capDisconnect", s.capDisconnect)
             .apply()
     }
 }

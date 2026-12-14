@@ -7,6 +7,7 @@ class LionApp : Application() {
         super.onCreate()
         Store.init(this)
         Notif.createChannels(this)
+        Usage.init(this)
         Advanced.init(this)
         if (Store.settings.value.advanced) {
             Thread {

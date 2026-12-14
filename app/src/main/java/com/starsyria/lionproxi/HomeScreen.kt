@@ -30,7 +30,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,6 +68,8 @@ fun HomeScreen(modifier: Modifier = Modifier) {
     val guardOn by Advanced.guardOn.collectAsState()
     val hotspotOn by Advanced.hotspotOn.collectAsState()
     val ipv6Off by Advanced.ipv6Off.collectAsState()
+    val todayB by Usage.today.collectAsState()
+    val monthB by Usage.month.collectAsState()
     var menu by remember { mutableStateOf(false) }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -80,7 +82,7 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             return
         }
         if (active == null) {
-            Toast.makeText(ctx, "أضف ملف بروكسي أولاً من تبويب «البروكسي»", Toast.LENGTH_LONG).show()
+            showToast(ctx, "أضف ملف بروكسي أولاً من تبويب «البروكسي»")
             return
         }
         val i = VpnService.prepare(ctx)
@@ -163,7 +165,10 @@ fun HomeScreen(modifier: Modifier = Modifier) {
         val left = active?.let { daysLeft(it.expiry) }
         if (active != null && left != null && left <= 3) {
             Card(colors = CardDefaults.cardColors(containerColor = Red.copy(alpha = 0.18f)), modifier = Modifier.fillMaxWidth()) {
-                Text("${active.name}: ${expiryText(active.expiry)}", Modifier.padding(14.dp))
+                Column(Modifier.padding(14.dp)) {
+                    Text(active.name, fontWeight = FontWeight.SemiBold)
+                    Text(expiryText(active.expiry) ?: "")
+                }
             }
         }
 
@@ -191,10 +196,19 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             }
         }
 
+        Text(
+            "اليوم: ${formatBytes(todayB)}  •  هذا الشهر: ${formatBytes(monthB)}" + if (settings.capMb > 0) " / ${settings.capMb} MB" else "",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (state == ConnState.CONNECTED && profiles.size > 1) {
+            TextButton(onClick = { switchToBest(ctx) }) { Text("التبديل لأسرع بروكسي الآن") }
+        }
+
         if (settings.killSwitch) {
             Text("قاطع الطوارئ مفعّل: عند سقوط البروكسي تُحجب الحركة بدل أن تتسرب.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         LeakTestCard(active, settings)
+        DiagnosticsCard(active)
     }
 }
 
@@ -249,6 +263,50 @@ private fun StatCard(title: String, speed: String, total: String, modifier: Modi
             Text(title, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
             Text(speed, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Text("الإجمالي $total", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsCard(active: ProxyProfile?) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var running by remember { mutableStateOf(false) }
+    var steps by remember { mutableStateOf(listOf<Diagnostics.Step>()) }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("تشخيص الاتصال", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Text("يفحص الشبكة والبروكسي خطوة بخطوة ويحدد سبب عدم وجود إنترنت.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(
+                enabled = active != null && !running,
+                onClick = {
+                    running = true
+                    steps = emptyList()
+                    scope.launch {
+                        withContext(Dispatchers.IO) { Diagnostics.run(ctx, active!!) { st -> steps = steps + st } }
+                        running = false
+                    }
+                },
+            ) { Text(if (running) "جارٍ التشخيص…" else "ابدأ التشخيص") }
+
+            steps.forEach { st ->
+                Column {
+                    Text(st.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = if (st.ok) Green else Red)
+                    Text(st.detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            val failed = steps.firstOrNull { !it.ok }
+            if (!running && failed?.hint != null) {
+                Card(colors = CardDefaults.cardColors(containerColor = Red.copy(alpha = 0.15f)), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("السبب المحتمل", fontWeight = FontWeight.SemiBold)
+                        Text(failed.hint)
+                    }
+                }
+            } else if (!running && steps.isNotEmpty() && failed == null) {
+                Text("✓ كل الفحوص سليمة.", color = Green, fontSize = 13.sp)
+            }
         }
     }
 }

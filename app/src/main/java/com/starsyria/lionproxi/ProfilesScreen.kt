@@ -1,10 +1,13 @@
 package com.starsyria.lionproxi
 
+import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,7 +29,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -36,6 +38,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.asImageBitmap
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,6 +66,8 @@ fun ProfilesScreen(modifier: Modifier = Modifier) {
     val latency by VpnState.latency.collectAsState()
     var editing by remember { mutableStateOf<ProxyProfile?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var bulk by remember { mutableStateOf(false) }
+    var qrFor by remember { mutableStateOf<ProxyProfile?>(null) }
     var askExportPass by remember { mutableStateOf(false) }
     var exportPass by remember { mutableStateOf<String?>(null) }
     var importUri by remember { mutableStateOf<Uri?>(null) }
@@ -70,9 +79,9 @@ fun ProfilesScreen(modifier: Modifier = Modifier) {
             try {
                 val enc = Backup.encrypt(Backup.toJson(Store.profiles.value), pass.toCharArray())
                 ctx.contentResolver.openOutputStream(uri)?.use { it.write(enc.toByteArray()) }
-                Toast.makeText(ctx, "تم التصدير (مشفّر)", Toast.LENGTH_LONG).show()
+                showToast(ctx, "تم التصدير (مشفّر)")
             } catch (e: Exception) {
-                Toast.makeText(ctx, "فشل التصدير: ${e.message}", Toast.LENGTH_LONG).show()
+                showToast(ctx, "فشل التصدير: ${e.message}")
             }
         }
     }
@@ -92,17 +101,18 @@ fun ProfilesScreen(modifier: Modifier = Modifier) {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(enabled = profiles.isNotEmpty(), onClick = {
-                        Toast.makeText(ctx, "جارٍ فحص كل البروكسيات…", Toast.LENGTH_SHORT).show()
+                        showToast(ctx, "جارٍ فحص كل البروكسيات…")
                         scope.launch {
                             profiles.forEach { p ->
                                 val r = withContext(Dispatchers.IO) { ProxyTester.test(p) }
                                 VpnState.latency.update { it + (p.id to (if (r.ok) r.ms else -1L)) }
                             }
-                            Toast.makeText(ctx, "اكتمل الفحص", Toast.LENGTH_SHORT).show()
+                            showToast(ctx, "اكتمل الفحص")
                         }
                     }) { Text("فحص الكل") }
                     TextButton(enabled = profiles.isNotEmpty(), onClick = { askExportPass = true }) { Text("تصدير") }
                     TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) { Text("استيراد") }
+                    TextButton(onClick = { bulk = true }) { Text("استيراد جماعي") }
                 }
             }
             items(profiles, key = { it.id }) { p ->
@@ -130,13 +140,14 @@ fun ProfilesScreen(modifier: Modifier = Modifier) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = {
-                                Toast.makeText(ctx, "جارٍ الفحص…", Toast.LENGTH_SHORT).show()
+                                showToast(ctx, "جارٍ الفحص…")
                                 scope.launch {
                                     val r = withContext(Dispatchers.IO) { ProxyTester.test(p) }
                                     VpnState.latency.update { it + (p.id to (if (r.ok) r.ms else -1L)) }
-                                    Toast.makeText(ctx, r.message, Toast.LENGTH_LONG).show()
+                                    showToast(ctx, r.message)
                                 }
                             }) { Text("فحص") }
+                            TextButton(onClick = { qrFor = p }) { Text("QR") }
                             TextButton(onClick = { editing = p }) { Text("تعديل") }
                             TextButton(onClick = { Store.deleteProfile(p.id) }) { Text("حذف") }
                         }
@@ -164,12 +175,20 @@ fun ProfilesScreen(modifier: Modifier = Modifier) {
                 val text = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }
                 val list = Backup.fromJson(Backup.decrypt(text, pw.toCharArray()))
                 list.forEach { Store.saveProfile(it) }
-                Toast.makeText(ctx, "تم استيراد ${list.size} بروكسي", Toast.LENGTH_LONG).show()
+                showToast(ctx, "تم استيراد ${list.size} بروكسي")
             } catch (e: Exception) {
-                Toast.makeText(ctx, e.message ?: "فشل الاستيراد", Toast.LENGTH_LONG).show()
+                showToast(ctx, e.message ?: "فشل الاستيراد")
             }
         }
     }
+
+    if (bulk) {
+        BulkImportDialog(onDismiss = { bulk = false }) { n ->
+            bulk = false
+            showToast(ctx, "تمت إضافة $n بروكسي")
+        }
+    }
+    qrFor?.let { QrDialog(it) { qrFor = null } }
 
     if (adding || editing != null) {
         ProfileDialog(
@@ -278,5 +297,93 @@ private fun PasswordDialog(title: String, onDismiss: () -> Unit, onOk: (String) 
         },
         confirmButton = { Button(enabled = pass.length >= 4, onClick = { onOk(pass) }) { Text("موافق") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } },
+    )
+}
+
+@Composable
+private fun BulkImportDialog(onDismiss: () -> Unit, onDone: (Int) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    val scan = rememberLauncherForActivityResult(ScanContract()) { r ->
+        r.contents?.let { text = (text + "\n" + it).trim() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("استيراد جماعي") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    text, { text = it }, minLines = 4,
+                    label = { Text("الصق قائمة بروكسيات (سطر لكل بروكسي)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "الصيغ المدعومة: socks5://user:pass@host:port  •  user:pass@host:port  •  host:port:user:pass  •  host:port",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = {
+                    scan.launch(ScanOptions().setOrientationLocked(false).setBeepEnabled(false).setPrompt(tr("وجّه الكاميرا نحو رمز QR")))
+                }) { Text("مسح رمز QR") }
+                OutlinedTextField(
+                    url, { url = it.trim() }, singleLine = true,
+                    label = { Text("رابط اشتراك (https)") }, modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(enabled = url.isNotBlank() && !busy, onClick = {
+                    busy = true
+                    msg = null
+                    scope.launch {
+                        try {
+                            val t = withContext(Dispatchers.IO) { ProxyParser.fetchSubscription(url) }
+                            text = (text + "\n" + t).trim()
+                            msg = "تم جلب القائمة: ${ProxyParser.parse(t).size} بروكسي"
+                        } catch (e: Exception) {
+                            msg = e.message ?: "فشل الجلب"
+                        }
+                        busy = false
+                    }
+                }) { Text(if (busy) "جارٍ الجلب…" else "جلب من الرابط") }
+                if (msg != null) Text(msg!!, fontSize = 13.sp)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val list = ProxyParser.parse(text)
+                if (list.isEmpty()) {
+                    msg = "لم يتم العثور على بروكسي صالح"
+                } else {
+                    list.forEach { Store.saveProfile(it) }
+                    onDone(list.size)
+                }
+            }) { Text("إضافة") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } },
+    )
+}
+
+private fun makeQr(text: String): Bitmap {
+    val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 512, 512)
+    val w = m.width
+    val h = m.height
+    val px = IntArray(w * h) { if (m.get(it % w, it / w)) 0xFF000000.toInt() else 0xFFFFFFFF.toInt() }
+    return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+}
+
+@Composable
+private fun QrDialog(p: ProxyProfile, onDismiss: () -> Unit) {
+    val bmp = remember(p.id) { makeQr(ProxyParser.toUri(p)) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { androidx.compose.material3.Text(p.name) },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Image(bitmap = bmp.asImageBitmap(), contentDescription = null, modifier = Modifier.size(260.dp))
+                Text("الرمز يحتوي اسم المستخدم وكلمة المرور — لا تشاركه علناً.", fontSize = 12.sp, color = Red)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("إغلاق") } },
     )
 }

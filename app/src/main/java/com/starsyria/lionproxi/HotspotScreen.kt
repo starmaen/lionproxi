@@ -14,9 +14,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -50,7 +55,11 @@ fun HotspotScreen(modifier: Modifier = Modifier) {
     val running by VpnState.relayRunning.collectAsState()
     val err by VpnState.relayMessage.collectAsState()
     val s by Store.settings.collectAsState()
+    val scope = rememberCoroutineScope()
     val adv by Advanced.status.collectAsState()
+    val blocked by Advanced.blocked.collectAsState()
+    var devices by remember { mutableStateOf(emptyList<Advanced.Device>()) }
+    var usage by remember { mutableStateOf(emptyMap<String, Pair<Long, Long>>()) }
     val hotspotOn by Advanced.hotspotOn.collectAsState()
     var portText by remember(s.relayPort) { mutableStateOf(s.relayPort.toString()) }
     var addrs by remember { mutableStateOf(localAddresses()) }
@@ -80,7 +89,7 @@ fun HotspotScreen(modifier: Modifier = Modifier) {
             Switch(checked = running, onCheckedChange = { on ->
                 if (on) {
                     if (Store.activeProfile() == null) {
-                        android.widget.Toast.makeText(ctx, "أضف ملف بروكسي أولاً", android.widget.Toast.LENGTH_LONG).show()
+                        showToast(ctx, "أضف ملف بروكسي أولاً")
                     } else {
                         startRelay(ctx)
                     }
@@ -106,6 +115,45 @@ fun HotspotScreen(modifier: Modifier = Modifier) {
                 }
                 if (canTransparent) {
                     Text("يعمل مع TCP وDNS. UDP الآخر (ألعاب/مكالمات) محجوب على الأجهزة المتصلة لمنع التسرب.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        val canRoot = s.advanced && adv.privileged
+        LaunchedEffect(running, canRoot) {
+            while (running && canRoot) {
+                val snap = withContext(Dispatchers.IO) {
+                    val (d, u) = Advanced.snapshot()
+                    Advanced.ensureDeviceRules(d.map { it.ip })
+                    d to u
+                }
+                devices = snap.first
+                usage = snap.second
+                delay(8000)
+            }
+        }
+        if (canRoot && running) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("الأجهزة المتصلة بنقطتك", fontWeight = FontWeight.SemiBold)
+                    val rows = devices.map { it.ip to it.mac } + blocked.filter { b -> devices.none { it.ip == b } }.map { it to "" }
+                    if (rows.isEmpty()) Text("لا أجهزة متصلة بعد (يُحدَّث كل 8 ثوانٍ).", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    rows.forEach { (ip, mac) ->
+                        val u = usage[ip]
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(ip, fontSize = 15.sp)
+                                Text(
+                                    (if (mac.isNotEmpty()) "$mac  •  " else "") + "↑ ${formatBytes(u?.first ?: 0)}  ↓ ${formatBytes(u?.second ?: 0)}",
+                                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = {
+                                val block = ip !in blocked
+                                scope.launch { withContext(Dispatchers.IO) { Advanced.setBlocked(ip, block) } }
+                            }) { Text(if (ip in blocked) "إلغاء الحظر" else "حظر") }
+                        }
+                    }
                 }
             }
         }

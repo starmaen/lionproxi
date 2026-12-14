@@ -45,12 +45,16 @@ object Advanced {
     private const val NAT = "LION_NAT"
     private const val FWD = "LION_FWD"
     private const val FWD6 = "LION_FWD6"
+    private const val ACCT_IN = "LION_ACCT_IN"
+    private const val ACCT_OUT = "LION_ACCT_OUT"
+    private const val BLOCK = "LION_BLOCK"
 
     val status = MutableStateFlow(Status())
     val guardOn = MutableStateFlow(false)
     val hotspotOn = MutableStateFlow(false)
     val ipv6Off = MutableStateFlow(false)
     val batteryOk = MutableStateFlow(false)
+    val blocked = MutableStateFlow<Set<String>>(emptySet())
 
     private lateinit var app: Context
 
@@ -84,7 +88,9 @@ object Advanced {
         }
         val st = Status(backend, root, running, granted, uid, true)
         status.value = st
-        AppLog.add("الوضع المتقدم: ${st.label} (روت=${root}, Shizuku=${if (running) (if (granted) "مفعّل uid=$uid" else "بلا إذن") else "غير شغّال"})")
+        val rootTxt = if (root) "متاح" else "غير متاح"
+        val shzTxt = if (!running) "غير شغّال" else if (granted) "مفعّل (uid $uid)" else "بلا إذن"
+        AppLog.add("الوضع المتقدم: ${st.label} — روت: $rootTxt — Shizuku: $shzTxt")
         return st
     }
 
@@ -245,6 +251,101 @@ ip6tables -w -X $FWD6 2>/dev/null
         hotspotOn.value = false
     }
 
+    // ------------------------------------------------------------------ hotspot devices (accounting + block)
+
+    data class Device(val ip: String, val mac: String, val iface: String)
+
+    fun startAccounting() {
+        if (!status.value.privileged) return
+        val sb = StringBuilder()
+        sb.appendLine(stopAccountingScript())
+        sb.appendLine("iptables -w -t mangle -N $BLOCK")
+        sb.appendLine("iptables -w -t mangle -N $ACCT_IN")
+        sb.appendLine("iptables -w -t mangle -N $ACCT_OUT")
+        sb.appendLine("iptables -w -t mangle -I PREROUTING 1 -j $ACCT_IN")
+        sb.appendLine("iptables -w -t mangle -I PREROUTING 1 -j $BLOCK")
+        sb.appendLine("iptables -w -t mangle -I OUTPUT 1 -j $ACCT_OUT")
+        priv(sb.toString())
+        blocked.value = emptySet()
+    }
+
+    private fun stopAccountingScript(): String = """
+while iptables -w -t mangle -D PREROUTING -j $ACCT_IN 2>/dev/null; do :; done
+while iptables -w -t mangle -D PREROUTING -j $BLOCK 2>/dev/null; do :; done
+while iptables -w -t mangle -D OUTPUT -j $ACCT_OUT 2>/dev/null; do :; done
+for c in $ACCT_IN $ACCT_OUT $BLOCK; do iptables -w -t mangle -F ${'$'}c 2>/dev/null; iptables -w -t mangle -X ${'$'}c 2>/dev/null; done
+""".trimIndent()
+
+    fun stopAccounting() {
+        if (!status.value.privileged) return
+        priv(stopAccountingScript())
+        blocked.value = emptySet()
+    }
+
+    /** One root call: connected clients + per-client byte counters. Returns (devices, ip -> (up, down)). */
+    fun snapshot(): Pair<List<Device>, Map<String, Pair<Long, Long>>> {
+        val raw = priv(
+            "ip neigh show 2>/dev/null; echo ===IN; iptables -w -t mangle -L $ACCT_IN -n -v -x 2>/dev/null; echo ===OUT; iptables -w -t mangle -L $ACCT_OUT -n -v -x 2>/dev/null",
+        ).out
+        val parts = raw.split("===IN")
+        val neigh = parts[0]
+        val rest = parts.getOrElse(1) { "" }.split("===OUT")
+        val inTxt = rest.getOrElse(0) { "" }
+        val outTxt = rest.getOrElse(1) { "" }
+        val ifs = detectTetherIfaces().toSet()
+        val ipRx = Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$")
+        val devices = neigh.lines().mapNotNull { line ->
+            val p = line.trim().split(Regex("\\s+"))
+            val ip = p.getOrNull(0) ?: return@mapNotNull null
+            if (!ipRx.matches(ip)) return@mapNotNull null
+            val di = p.indexOf("dev")
+            val li = p.indexOf("lladdr")
+            if (di < 0 || li < 0) return@mapNotNull null
+            val dev = p.getOrNull(di + 1) ?: return@mapNotNull null
+            val state = p.lastOrNull() ?: ""
+            if (dev !in ifs || state == "FAILED" || state == "INCOMPLETE") return@mapNotNull null
+            Device(ip, p.getOrNull(li + 1) ?: "", dev)
+        }.distinctBy { it.ip }
+
+        fun counters(txt: String, srcSide: Boolean): Map<String, Long> {
+            val m = mutableMapOf<String, Long>()
+            for (line in txt.lines()) {
+                val t = line.trim().split(Regex("\\s+"))
+                if (t.size < 8 || t[0].toLongOrNull() == null) continue
+                val bytes = t[1].toLongOrNull() ?: continue
+                val ip = if (srcSide) t[t.size - 2] else t[t.size - 1]
+                if (ipRx.matches(ip)) m[ip] = bytes
+            }
+            return m
+        }
+        val up = counters(inTxt, true)
+        val down = counters(outTxt, false)
+        val usage = (up.keys + down.keys).associateWith { (up[it] ?: 0L) to (down[it] ?: 0L) }
+        return devices to usage
+    }
+
+    fun ensureDeviceRules(ips: Collection<String>) {
+        if (!status.value.privileged || ips.isEmpty()) return
+        val sb = StringBuilder()
+        for (ip in ips.filter { Regex("^[0-9.]+$").matches(it) }) {
+            sb.appendLine("iptables -w -t mangle -C $ACCT_IN -s $ip 2>/dev/null || iptables -w -t mangle -A $ACCT_IN -s $ip")
+            sb.appendLine("iptables -w -t mangle -C $ACCT_OUT -d $ip 2>/dev/null || iptables -w -t mangle -A $ACCT_OUT -d $ip")
+        }
+        priv(sb.toString())
+    }
+
+    fun setBlocked(ip: String, block: Boolean) {
+        if (!status.value.privileged || !Regex("^[0-9.]+$").matches(ip)) return
+        if (block) {
+            priv("iptables -w -t mangle -C $BLOCK -s $ip -j DROP 2>/dev/null || iptables -w -t mangle -A $BLOCK -s $ip -j DROP")
+            blocked.value = blocked.value + ip
+        } else {
+            priv("while iptables -w -t mangle -D $BLOCK -s $ip -j DROP 2>/dev/null; do :; done")
+            blocked.value = blocked.value - ip
+        }
+        AppLog.add(if (block) "تم حظر الجهاز $ip" else "أُلغي حظر الجهاز $ip")
+    }
+
     // ------------------------------------------------------------------ battery
 
     fun exemptFromBattery(): Boolean {
@@ -276,6 +377,7 @@ ip6tables -w -X $FWD6 2>/dev/null
         if (!status.value.privileged) return
         removeGuard()
         removeHotspot()
+        stopAccounting()
         if (prefs().getBoolean("ipv6_disabled", false)) setSystemIpv6Off(false)
     }
 
@@ -283,6 +385,7 @@ ip6tables -w -X $FWD6 2>/dev/null
         if (!status.value.checked) refresh()
         removeGuard()
         removeHotspot()
+        stopAccounting()
         setSystemIpv6Off(false)
         AppLog.add("تمت إزالة كل قواعد الحماية")
     }

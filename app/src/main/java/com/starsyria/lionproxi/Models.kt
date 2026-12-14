@@ -31,6 +31,7 @@ data class ProxyProfile(
 
 enum class SplitMode { ALL, ONLY, EXCEPT }
 enum class DnsMode { PROXY, CUSTOM }
+enum class Lang { AR, EN }
 
 data class AppSettings(
     val splitMode: SplitMode = SplitMode.ALL,
@@ -50,6 +51,12 @@ data class AppSettings(
     val advTransparent: Boolean = false,
     val advGuard: Boolean = true,
     val advIpv6Off: Boolean = false,
+    val lang: Lang = Lang.AR,
+    val autoBest: Boolean = false,
+    val autoOnBoot: Boolean = false,
+    val autoOnOpen: Boolean = false,
+    val capMb: Int = 0,
+    val capDisconnect: Boolean = false,
 )
 
 /** Days left until [expiry]: null = unknown, negative = expired. */

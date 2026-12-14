@@ -6,6 +6,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -16,6 +19,8 @@ val Red = Color(0xFFD64545)
 
 @Composable
 fun LionTheme(content: @Composable () -> Unit) {
+    val settings by Store.settings.collectAsState()
+    val lang = settings.lang
     val dark = isSystemInDarkTheme()
     val scheme = if (dark) {
         darkColorScheme(
@@ -32,7 +37,9 @@ fun LionTheme(content: @Composable () -> Unit) {
             secondaryContainer = Color(0xFFFFDDAE), onSecondaryContainer = Color(0xFF2B1B00),
         )
     }
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        MaterialTheme(colorScheme = scheme, content = content)
+    key(lang) {
+        CompositionLocalProvider(LocalLayoutDirection provides if (lang == Lang.AR) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+            MaterialTheme(colorScheme = scheme, content = content)
+        }
     }
 }
