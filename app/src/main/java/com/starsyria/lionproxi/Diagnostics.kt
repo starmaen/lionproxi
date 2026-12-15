@@ -53,9 +53,9 @@ object Diagnostics {
 
         // 4. SOCKS5 handshake + authentication + CONNECT
         try {
-            val s = Socks5Client.connect(p, "example.com", 80, 10000)
+            val s = Upstream.connect(p, "example.com", if (p.type == ProxyType.HTTP) 443 else 80, 10000)
             closeQuiet(s)
-            add(Step("بروتوكول SOCKS5 والمصادقة", true, "المصادقة مقبولة"))
+            add(Step("بروتوكول البروكسي والمصادقة", true, "المصادقة مقبولة"))
         } catch (e: Exception) {
             val m = e.message ?: ""
             val hint = when {
@@ -64,7 +64,7 @@ object Diagnostics {
                 m.contains("رفض الاتصال") -> "البروكسي رفض الاتصال بالهدف: قد يكون الرصيد/الحجم انتهى أو الموقع محظور."
                 else -> "تحقق من بيانات البروكسي."
             }
-            add(Step("بروتوكول SOCKS5 والمصادقة", false, m, hint))
+            add(Step("بروتوكول البروكسي والمصادقة", false, m, hint))
             return steps
         }
 
@@ -78,7 +78,7 @@ object Diagnostics {
 
         // 6. TLS port
         try {
-            closeQuiet(Socks5Client.connect(p, "1.1.1.1", 443, 10000))
+            closeQuiet(Upstream.connect(p, "1.1.1.1", 443, 10000))
             add(Step("تمرير اتصالات HTTPS (443)", true, "يعمل"))
         } catch (e: Exception) {
             add(Step("تمرير اتصالات HTTPS (443)", false, e.message ?: "", "المنفذ 443 محجوب لدى المزوّد."))

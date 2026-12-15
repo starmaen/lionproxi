@@ -10,13 +10,17 @@ import org.json.JSONArray
 /** Profiles (with passwords) are kept in EncryptedSharedPreferences (Android Keystore). */
 object Store {
     private lateinit var prefs: SharedPreferences
+    private lateinit var appCtx: Context
 
     val profiles = MutableStateFlow<List<ProxyProfile>>(emptyList())
     val activeId = MutableStateFlow<String?>(null)
     val settings = MutableStateFlow(AppSettings())
+    val trash = MutableStateFlow<List<ProxyProfile>>(emptyList())
+    private const val TRASH_MAX = 60
 
     fun init(ctx: Context) {
         val app = ctx.applicationContext
+        appCtx = app
         prefs = try {
             val key = MasterKey.Builder(app).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
             EncryptedSharedPreferences.create(
@@ -40,6 +44,12 @@ object Store {
             emptyList()
         }
         profiles.value = list
+        trash.value = try {
+            val arr = JSONArray(prefs.getString("trash", "[]"))
+            (0 until arr.length()).map { ProxyProfile.fromJson(arr.getJSONObject(it)) }
+        } catch (e: Exception) {
+            emptyList()
+        }
         activeId.value = prefs.getString("active", null)?.takeIf { id -> list.any { it.id == id } } ?: list.firstOrNull()?.id
         val d = AppSettings()
         settings.value = AppSettings(
@@ -66,6 +76,10 @@ object Store {
             autoOnOpen = prefs.getBoolean("autoOnOpen", d.autoOnOpen),
             capMb = prefs.getInt("capMb", d.capMb),
             capDisconnect = prefs.getBoolean("capDisconnect", d.capDisconnect),
+            autoExclude = prefs.getBoolean("autoExclude", d.autoExclude),
+            failLimit = prefs.getInt("failLimit", d.failLimit),
+            autoDeleteFailed = prefs.getBoolean("autoDeleteFailed", d.autoDeleteFailed),
+            autoDeleteExpired = prefs.getBoolean("autoDeleteExpired", d.autoDeleteExpired),
         )
     }
 
@@ -76,9 +90,89 @@ object Store {
         if (activeId.value == null) setActive(p.id)
     }
 
-    fun deleteProfile(id: String) {
-        persistProfiles(profiles.value.filterNot { it.id == id })
-        if (activeId.value == id) setActive(profiles.value.firstOrNull()?.id)
+    fun deleteProfile(id: String) = moveToTrash(setOf(id))
+
+    /** Removes profiles from the list; they stay restorable in the trash. */
+    @Synchronized
+    fun moveToTrash(ids: Set<String>): Int {
+        val gone = profiles.value.filter { it.id in ids }
+        if (gone.isEmpty()) return 0
+        persistProfiles(profiles.value.filterNot { it.id in ids })
+        trash.value = (gone + trash.value).distinctBy { it.id }.take(TRASH_MAX)
+        persistTrash()
+        if (activeId.value in ids) setActive(profiles.value.firstOrNull { it.isValid() }?.id ?: profiles.value.firstOrNull()?.id)
+        return gone.size
+    }
+
+    @Synchronized
+    fun restoreFromTrash(ids: Set<String>): Int {
+        val back = trash.value.filter { it.id in ids }.map { it.copy(fails = 0, disabled = false) }
+        if (back.isEmpty()) return 0
+        trash.value = trash.value.filterNot { it.id in ids }
+        persistTrash()
+        persistProfiles(profiles.value + back.filter { b -> profiles.value.none { it.id == b.id } })
+        if (activeId.value == null) setActive(profiles.value.firstOrNull()?.id)
+        return back.size
+    }
+
+    @Synchronized
+    fun emptyTrash() {
+        trash.value = emptyList()
+        persistTrash()
+    }
+
+    private fun persistTrash() {
+        val arr = JSONArray()
+        trash.value.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString("trash", arr.toString()).apply()
+    }
+
+    /** Re-enable an excluded profile (and clear its failure counter). */
+    @Synchronized
+    fun reenable(ids: Set<String>) {
+        persistProfiles(profiles.value.map { if (it.id in ids) it.copy(disabled = false, fails = 0) else it })
+    }
+
+    /** Moves expired profiles to the trash when "auto delete expired" is on. Returns how many were removed. */
+    @Synchronized
+    fun cleanupExpired(): Int {
+        if (!settings.value.autoDeleteExpired) return 0
+        val ids = profiles.value.filter { it.isExpired() }.map { it.id }.toSet()
+        if (ids.isEmpty()) return 0
+        val names = profiles.value.filter { it.id in ids }.joinToString { it.name }
+        val n = moveToTrash(ids)
+        AppLog.add("حُذف المنتهي: $names")
+        return n
+    }
+
+    /**
+     * Records the outcome of a test. Failures only count while the phone itself has internet, so being
+     * offline never deletes anything. After [AppSettings.failLimit] consecutive failures the proxy is excluded
+     * and (optionally) moved to the trash.
+     */
+    @Synchronized
+    fun recordTest(id: String, r: ProxyTester.Result) {
+        val cur = profiles.value.firstOrNull { it.id == id } ?: return
+        if (r.ok) {
+            val upd = cur.copy(fails = 0, disabled = false, type = r.detected ?: cur.type)
+            if (upd != cur) persistProfiles(profiles.value.map { if (it.id == id) upd else it })
+            return
+        }
+        if (!hasRealInternet(appCtx)) return
+        val st = settings.value
+        val f = cur.fails + 1
+        var upd = cur.copy(fails = f)
+        if (st.autoExclude && f >= st.failLimit.coerceAtLeast(1)) {
+            upd = upd.copy(disabled = true)
+            persistProfiles(profiles.value.map { if (it.id == id) upd else it })
+            AppLog.add("استُبعد تلقائياً: ${cur.name} (إخفاقات $f)")
+            if (st.autoDeleteFailed) {
+                moveToTrash(setOf(id))
+                AppLog.add("حُذف تلقائياً: ${cur.name}")
+            }
+        } else {
+            persistProfiles(profiles.value.map { if (it.id == id) upd else it })
+        }
     }
 
     fun setActive(id: String?) {
@@ -120,6 +214,10 @@ object Store {
             .putBoolean("autoOnOpen", s.autoOnOpen)
             .putInt("capMb", s.capMb)
             .putBoolean("capDisconnect", s.capDisconnect)
+            .putBoolean("autoExclude", s.autoExclude)
+            .putInt("failLimit", s.failLimit)
+            .putBoolean("autoDeleteFailed", s.autoDeleteFailed)
+            .putBoolean("autoDeleteExpired", s.autoDeleteExpired)
             .apply()
     }
 }

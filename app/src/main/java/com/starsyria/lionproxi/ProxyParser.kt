@@ -7,7 +7,7 @@ import java.net.URL
 
 /** Parses proxy lists in the common formats and fetches subscription links. */
 object ProxyParser {
-    private val schemeRx = Regex("^(?:socks5h?|socks)://(.*)$", RegexOption.IGNORE_CASE)
+    private val schemeRx = Regex("^(socks5h?|socks4a?|socks|https?)://(.*)$", RegexOption.IGNORE_CASE)
 
     fun parse(text: String): List<ProxyProfile> {
         val out = LinkedHashMap<String, ProxyProfile>()
@@ -32,8 +32,16 @@ object ProxyParser {
 
     private fun parseOne(t0: String): ProxyProfile? {
         var t = t0
+        var type = ProxyType.AUTO
         val m = schemeRx.find(t)
-        if (m != null) t = m.groupValues[1] else if (t.contains("://")) return null
+        if (m != null) {
+            t = m.groupValues[2]
+            type = when (m.groupValues[1].lowercase()) {
+                "socks4", "socks4a" -> ProxyType.SOCKS4
+                "http", "https" -> ProxyType.HTTP
+                else -> ProxyType.SOCKS5
+            }
+        } else if (t.contains("://")) return null
         var name: String? = null
         if (t.contains('#')) {
             name = Uri.decode(t.substringAfter('#')).ifBlank { null }
@@ -61,11 +69,11 @@ object ProxyParser {
             }
         }
         if (host.isBlank() || port !in 1..65535) return null
-        return ProxyProfile(name = name ?: "$host:$port", host = host, port = port, username = user, password = pass)
+        return ProxyProfile(name = name ?: "$host:$port", host = host, port = port, username = user, password = pass, type = type)
     }
 
     fun toUri(p: ProxyProfile): String =
-        "socks5://" + (if (p.username.isNotEmpty()) Uri.encode(p.username) + ":" + Uri.encode(p.password) + "@" else "") +
+        (when (p.type) { ProxyType.SOCKS4 -> "socks4"; ProxyType.HTTP -> "http"; else -> "socks5" }) + "://" + (if (p.username.isNotEmpty()) Uri.encode(p.username) + ":" + Uri.encode(p.password) + "@" else "") +
             "${p.host}:${p.port}#" + Uri.encode(p.name)
 
     /** Downloads a subscription (https only). Accepts plain lists or base64-encoded lists. */

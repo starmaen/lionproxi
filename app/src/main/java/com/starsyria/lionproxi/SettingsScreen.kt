@@ -49,6 +49,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
     val logs by AppLog.lines.collectAsState()
     val s by Store.settings.collectAsState()
     var mtuText by remember(s.mtu) { mutableStateOf(s.mtu.toString()) }
+    var failText by remember(s.failLimit) { mutableStateOf(s.failLimit.toString()) }
     var capText by remember(s.capMb) { mutableStateOf(s.capMb.toString()) }
     var dnsText by remember(s.customDns) { mutableStateOf(s.customDns) }
 
@@ -121,6 +122,20 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
         )
         SwitchRow("قطع الاتصال عند بلوغ السقف", "وإلا يكتفي بإرسال تنبيه.", s.capDisconnect) { v -> Store.update { it.copy(capDisconnect = v) } }
+
+        Text("تنظيف البروكسيات تلقائياً", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+        SwitchRow("استبعاد تلقائي للبروكسي الفاشل", "يُستبعد بعد عدد من المحاولات الفاشلة المتتالية (لا تُحسب إن كان الهاتف بلا إنترنت).", s.autoExclude) { v -> Store.update { it.copy(autoExclude = v) } }
+        OutlinedTextField(
+            failText,
+            { v ->
+                failText = v.filter(Char::isDigit).take(2)
+                failText.toIntOrNull()?.let { n -> Store.update { it.copy(failLimit = n.coerceIn(1, 20)) } }
+            },
+            label = { Text("عدد المحاولات الفاشلة قبل الاستبعاد") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
+        )
+        SwitchRow("حذف المستبعَد تلقائياً", "ينتقل إلى «المحذوفات» ويمكن استعادته.", s.autoDeleteFailed) { v -> Store.update { it.copy(autoDeleteFailed = v) } }
+        SwitchRow("حذف المنتهي اشتراكه تلقائياً", "يُحذف عند انتهاء تاريخ الاشتراك ويمكن استعادته من «المحذوفات».", s.autoDeleteExpired) { v -> Store.update { it.copy(autoDeleteExpired = v) } }
 
         Text("الحماية والاستقرار", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
         SwitchRow("قاطع الطوارئ (Kill Switch)", "عند سقوط البروكسي تُحجب الحركة بدل أن تخرج بدون حماية.", s.killSwitch) { v -> Store.update { it.copy(killSwitch = v) } }

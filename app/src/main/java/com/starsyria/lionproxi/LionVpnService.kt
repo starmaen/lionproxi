@@ -26,6 +26,7 @@ import java.net.InetAddress
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Full-tunnel VPN over SOCKS5 (hev-socks5-tunnel).
@@ -59,6 +60,8 @@ class LionVpnService : VpnService() {
     @Volatile private var lastNetwork: Network? = null
     @Volatile private var netLost = false
     @Volatile private var forceBest = false
+    private var bridge: ProxyRelay? = null
+    private val bridgeProfile = AtomicReference<ProxyProfile?>(null)
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -117,24 +120,28 @@ class LionVpnService : VpnService() {
     }
 
     private fun candidates(): List<ProxyProfile> {
-        val all = Store.profiles.value
-        val active = Store.activeProfile() ?: return all.take(1)
-        if (!Store.settings.value.failover) return listOf(active)
-        val now = System.currentTimeMillis()
-        return listOf(active) + all.filter { it.id != active.id && (it.expiry == 0L || it.expiry > now) }
+        val all = Store.profiles.value.filter { it.isValid() }
+        val active = Store.activeProfile()?.takeIf { it.isValid() }
+        val failover = Store.settings.value.failover
+        return when {
+            active == null -> if (failover) all else emptyList()
+            failover -> listOf(active) + all.filter { it.id != active.id }
+            else -> listOf(active)
+        }
     }
 
-    private fun autoCandidates(): List<ProxyProfile> {
-        val now = System.currentTimeMillis()
-        val ok = Store.profiles.value.filter { it.expiry == 0L || it.expiry > now }
-        return ok.ifEmpty { Store.profiles.value }
-    }
+    private fun autoCandidates(): List<ProxyProfile> = Store.profiles.value.filter { it.isValid() }
 
     /** Picks the proxy: fastest of all (auto mode) or first working one (active, then fail-over list). */
     private fun pickWorkingProfile(): ProxyProfile {
+        Store.cleanupExpired()
         val auto = Store.settings.value.autoBest || forceBest
         val list = if (auto) autoCandidates() else candidates()
-        if (list.isEmpty()) throw IllegalStateException("اختر ملف بروكسي أولاً")
+        if (list.isEmpty()) {
+            throw IllegalStateException(
+                if (Store.profiles.value.isEmpty()) "اختر ملف بروكسي أولاً" else "لا يوجد بروكسي صالح (المستبعد والمنتهي لا يُستخدمان)",
+            )
+        }
 
         if (auto && list.size > 1) {
             val pool = Executors.newFixedThreadPool(minOf(list.size, 6))
@@ -150,8 +157,9 @@ class LionVpnService : VpnService() {
                     }
                     AppLog.add("فحص ${p.name}: ${r.message}")
                     VpnState.latency.update { it + (p.id to (if (r.ok) r.ms else -1L)) }
+                    Store.recordTest(p.id, r)
                     val b = best
-                    if (r.ok && (b == null || r.ms < b.second)) best = p to r.ms
+                    if (r.ok && (b == null || r.ms < b.second)) best = (if (r.detected != null) p.copy(type = r.detected) else p) to r.ms
                     else if (!r.ok && firstErr == null) firstErr = "${p.name}: ${r.message}"
                 }
                 val b = best
@@ -172,9 +180,10 @@ class LionVpnService : VpnService() {
             val r = ProxyTester.test(p)
             AppLog.add("فحص ${p.name}: ${r.message}")
             VpnState.latency.update { it + (p.id to (if (r.ok) r.ms else -1L)) }
+            Store.recordTest(p.id, r)
             if (r.ok) {
                 forceBest = false
-                return p
+                return if (r.detected != null) p.copy(type = r.detected) else p
             }
             if (firstErr == null) firstErr = "${p.name}: ${r.message}"
         }
@@ -226,12 +235,28 @@ class LionVpnService : VpnService() {
         closeQuiet(old)
     }
 
+    private data class Ep(val host: String, val port: Int, val user: String, val pass: String, val udp: Boolean)
+
+    /** HTTP/SOCKS4 upstreams are reached through a local SOCKS5 bridge because the tunnel engine only speaks SOCKS5. */
+    private fun ensureBridge(p: ProxyProfile): Int {
+        bridgeProfile.set(p)
+        val b = bridge ?: ProxyRelay(0, true) { bridgeProfile.get() }.also {
+            it.start()
+            bridge = it
+        }
+        return b.localPort
+    }
+
     private fun startEngine(p: ProxyProfile, s: AppSettings) {
         val fd = synchronized(lock) { pfd } ?: throw IllegalStateException("لا يوجد نفق نشط")
-        val ip = InetAddress.getByName(p.host).hostAddress ?: p.host
+        val ep = if (p.type == ProxyType.SOCKS5) {
+            Ep(InetAddress.getByName(p.host).hostAddress ?: p.host, p.port, p.username, p.password, s.udpRelay)
+        } else {
+            Ep("127.0.0.1", ensureBridge(p), "", "", false)
+        }
         File(filesDir, "tproxy.log").delete()
         val cfg = File(filesDir, "tproxy.yml")
-        cfg.writeText(buildConfig(p, ip, s))
+        cfg.writeText(buildConfig(ep, s))
         configFile = cfg
         if (!TProxyService.TProxyStartService(cfg.absolutePath, fd.fd)) {
             throw IllegalStateException("فشل تشغيل محرك النفق")
@@ -266,14 +291,14 @@ class LionVpnService : VpnService() {
         registerNetwork()
     }
 
-    private fun buildConfig(p: ProxyProfile, ip: String, s: AppSettings): String {
+    private fun buildConfig(ep: Ep, s: AppSettings): String {
         fun q(v: String) = "'" + v.replace("'", "''") + "'"
         val sb = StringBuilder()
         sb.append("tunnel:\n  mtu: ${s.mtu}\n  ipv4: $TUN_V4\n")
         if (s.ipv6) sb.append("  ipv6: '$TUN_V6'\n")
-        sb.append("socks5:\n  port: ${p.port}\n  address: ${q(ip)}\n  udp: '${if (s.udpRelay) "udp" else "tcp"}'\n")
-        if (p.username.isNotEmpty()) {
-            sb.append("  username: ${q(p.username)}\n  password: ${q(p.password)}\n")
+        sb.append("socks5:\n  port: ${ep.port}\n  address: ${q(ep.host)}\n  udp: '${if (ep.udp) "udp" else "tcp"}'\n")
+        if (ep.user.isNotEmpty()) {
+            sb.append("  username: ${q(ep.user)}\n  password: ${q(ep.pass)}\n")
         }
         if (s.dnsMode == DnsMode.PROXY) {
             sb.append("mapdns:\n  address: $MAP_DNS\n  port: 53\n  network: 100.64.0.0\n  netmask: 255.192.0.0\n  cache-size: 10000\n")
@@ -462,6 +487,8 @@ class LionVpnService : VpnService() {
         statsJob?.cancel()
         watchJob?.cancel()
         stopEngine()
+        runCatching { bridge?.stop() }
+        bridge = null
         closeTun()
         configFile?.delete()
         configFile = null

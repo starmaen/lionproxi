@@ -69,7 +69,7 @@ class TransparentRelay(
             if (port == tcpPort) { closeQuiet(c); return } // never loop into ourselves
             val p = profile()
             if (p == null) { closeQuiet(c); return }
-            up = Socks5Client.connect(p, host, port, 10000)
+            up = Upstream.connect(p, host, port, 10000)
             pipeSockets(pool, c, c.getInputStream(), up)
         } catch (e: Throwable) {
             closeQuiet(up)
@@ -95,7 +95,7 @@ class TransparentRelay(
     private fun answer(ds: DatagramSocket, q: ByteArray, to: SocketAddress) {
         val p = profile() ?: return
         try {
-            val s = Socks5Client.connect(p, "1.1.1.1", 53, 8000)
+            val s = Upstream.connect(p, "1.1.1.1", 53, 8000)
             try {
                 s.soTimeout = 8000
                 val o = s.getOutputStream()

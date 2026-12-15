@@ -76,19 +76,34 @@ object Socks5Client {
 }
 
 object ProxyTester {
-    data class Result(val ok: Boolean, val message: String, val ms: Long = -1)
+    data class Result(val ok: Boolean, val message: String, val ms: Long = -1, val detected: ProxyType? = null)
 
     fun test(p: ProxyProfile): Result {
         val t0 = System.nanoTime()
         return try {
-            val s = Socks5Client.connect(p, "example.com", 80, 10000)
+            var type = p.type
+            var detected: ProxyType? = null
+            if (type == ProxyType.AUTO) {
+                val (t, sock) = Upstream.detect(p, "example.com", 443, 10000)
+                closeQuiet(sock)
+                type = t
+                detected = t
+            }
+            if (type == ProxyType.HTTP) {
+                // HTTP proxies usually only allow CONNECT to 443.
+                val s = Upstream.connectAs(p, ProxyType.HTTP, "example.com", 443, 10000)
+                closeQuiet(s)
+                val ms = (System.nanoTime() - t0) / 1_000_000
+                return Result(true, "البروكسي يعمل ✓ (${ms}ms)", ms, detected)
+            }
+            val s = Upstream.connectAs(p, type, "example.com", 80, 10000)
             try {
                 s.soTimeout = 10000
                 s.getOutputStream().write("HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n".toByteArray())
                 s.getOutputStream().flush()
                 val line = BufferedReader(InputStreamReader(s.getInputStream())).readLine()
                 val ms = (System.nanoTime() - t0) / 1_000_000
-                if (line != null && line.startsWith("HTTP/")) Result(true, "البروكسي يعمل ✓ (${ms}ms)", ms)
+                if (line != null && line.startsWith("HTTP/")) Result(true, "البروكسي يعمل ✓ (${ms}ms)", ms, detected)
                 else Result(false, "البروكسي اتصل لكنه لم يمرر البيانات")
             } finally {
                 closeQuiet(s)
@@ -98,9 +113,9 @@ object ProxyTester {
         }
     }
 
-    /** Cheap health probe: SOCKS handshake + CONNECT only. */
+    /** Cheap health probe: handshake + CONNECT only. */
     fun quickCheck(p: ProxyProfile): Boolean = try {
-        closeQuiet(Socks5Client.connect(p, "example.com", 80, 6000))
+        closeQuiet(Upstream.connect(p, "example.com", if (p.type == ProxyType.HTTP) 443 else 80, 6000))
         true
     } catch (e: Exception) {
         false
@@ -138,7 +153,7 @@ object LeakTest {
             null
         }
         return try {
-            val exit = fetch { Socks5Client.connect(p, "ip-api.com", 80, 8000) }
+            val exit = fetch { Upstream.connect(p, "ip-api.com", 80, 8000) }
             Result(real, exit, if (exit == null) "تعذر قراءة عنوان الخروج" else null)
         } catch (e: Exception) {
             Result(real, null, e.message ?: e.javaClass.simpleName)

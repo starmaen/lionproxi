@@ -16,7 +16,13 @@ import java.util.concurrent.Executors
  * Local proxy server for hotspot clients. Speaks SOCKS5 and HTTP(S) proxy on one port and forwards
  * everything to the upstream (paid) SOCKS5 proxy. Only private-LAN clients are accepted.
  */
-class ProxyRelay(private val port: Int, private val profile: () -> ProxyProfile?) {
+class ProxyRelay(
+    private val port: Int,
+    private val loopbackOnly: Boolean = false,
+    private val profile: () -> ProxyProfile?,
+) {
+    val localPort: Int get() = server?.localPort ?: 0
+
     private var server: ServerSocket? = null
     private val pool = Executors.newCachedThreadPool()
     @Volatile private var running = false
@@ -24,7 +30,7 @@ class ProxyRelay(private val port: Int, private val profile: () -> ProxyProfile?
     fun start() {
         val ss = ServerSocket()
         ss.reuseAddress = true
-        ss.bind(InetSocketAddress(port))
+        if (loopbackOnly) ss.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port)) else ss.bind(InetSocketAddress(port))
         server = ss
         running = true
         pool.execute {
@@ -87,7 +93,7 @@ class ProxyRelay(private val port: Int, private val profile: () -> ProxyProfile?
         } ?: return null
         val port = (inp.read() shl 8) or inp.read()
         val up = try {
-            Socks5Client.connect(p, host, port)
+            Upstream.connect(p, host, port)
         } catch (e: Exception) {
             socksReply(out, 5); return null
         }
@@ -121,7 +127,7 @@ class ProxyRelay(private val port: Int, private val profile: () -> ProxyProfile?
                 val i = target.lastIndexOf(':')
                 val host = if (i > 0) target.substring(0, i) else target
                 val port = if (i > 0) target.substring(i + 1).toInt() else 443
-                val up = Socks5Client.connect(p, host, port)
+                val up = Upstream.connect(p, host, port)
                 out.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray()); out.flush()
                 return up
             }
@@ -139,7 +145,7 @@ class ProxyRelay(private val port: Int, private val profile: () -> ProxyProfile?
             val ci = hp.lastIndexOf(':')
             val host = if (ci > 0) hp.substring(0, ci) else hp
             val port = if (ci > 0) hp.substring(ci + 1).toInt() else 80
-            val up = Socks5Client.connect(p, host, port)
+            val up = Upstream.connect(p, host, port)
             val sb = StringBuilder("$method $rest $ver\r\n")
             lines.drop(1).filter {
                 it.isNotEmpty() && !it.startsWith("Proxy-", true) && !it.startsWith("Connection:", true) && !it.startsWith("Keep-Alive", true)
